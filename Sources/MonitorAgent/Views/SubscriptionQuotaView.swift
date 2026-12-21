@@ -974,7 +974,7 @@ private struct QuotaDetailHeaderRow: View {
     }
 }
 
-private struct QuotaDetailRow: View {
+struct QuotaDetailRow: View {
     @EnvironmentObject private var theme: ThemeManager
     let status: QuotaStatus
     let primaryText: String
@@ -983,22 +983,12 @@ private struct QuotaDetailRow: View {
     var accessibilityPrimaryText: String? = nil
     var editDate: (() -> Void)? = nil
     var saveRevision = 0
-    @State private var rowHovered = false
+    @State var rowHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Group {
-            if editDate != nil {
-                // One hover target spans all three cells, including the gaps between them.
-                HStack(spacing: QuotaCardLayout.detailsTipColumnSpacing) {
-                    columns
-                }
-                .contentShape(Rectangle())
-                .onHover { rowHovered = $0 }
-                .gridCellColumns(3)
-            } else {
-                GridRow { columns }
-            }
+        GridRow {
+            columns
         }
         .lineLimit(1)
         .accessibilityElement(children: .ignore)
@@ -1023,24 +1013,34 @@ private struct QuotaDetailRow: View {
         }
         .frame(width: QuotaCardLayout.detailsTipPrimaryColumnWidth, alignment: .leading)
 
-        HStack(spacing: QuotaCardLayout.editIconSpacing) {
-            QuotaDetailValueText(text: secondaryText, role: .remaining)
-                .minimumScaleFactor(QuotaCardLayout.remainingMinimumScale)
-            if let editDate {
-                Button(action: editDate) {
-                    Image(systemName: "pencil")
-                        .font(.system(size: 11, weight: .medium))
-                        .frame(width: QuotaCardLayout.editIconSize, height: QuotaCardLayout.editIconSize)
-                        .contentShape(Rectangle())
+        QuotaDetailValueText(text: secondaryText, role: .remaining)
+            .overlay(alignment: .trailing) {
+                if let editDate {
+                    Button(action: editDate) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 12, weight: .bold))
+                            .frame(width: QuotaCardLayout.editIconSize, height: QuotaCardLayout.editIconSize)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(QuotaEditButtonStyle())
+                    .help("Edit Date")
+                    .opacity(rowHovered ? 1 : 0)
+                    .allowsHitTesting(rowHovered)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: rowHovered)
+                    .offset(x: QuotaCardLayout.editIconSize + QuotaCardLayout.editIconSpacing)
                 }
-                .buttonStyle(QuotaEditButtonStyle())
-                .help("Edit Date")
-                .opacity(rowHovered ? 1 : 0)
-                .allowsHitTesting(rowHovered)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: rowHovered)
             }
-        }
-        .frame(width: QuotaCardLayout.detailsTipSecondaryColumnWidth, alignment: .leading)
+            .frame(width: QuotaCardLayout.detailsTipSecondaryColumnWidth, alignment: .leading)
+            .background(alignment: .leading) {
+                if editDate != nil {
+                    // Span the gaps between cells without changing the grid's row height.
+                    Color.clear
+                        .frame(width: QuotaCardLayout.detailsTipContentWidth, height: QuotaCardLayout.editIconSize)
+                        .contentShape(Rectangle())
+                        .onHover { rowHovered = $0 }
+                        .offset(x: -QuotaCardLayout.remainingColumnOffset)
+                }
+            }
 
         QuotaDetailValueText(text: tertiaryText, role: .date)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1340,7 +1340,8 @@ enum QuotaCardLayout {
     static let detailsTipSecondaryColumnWidth: CGFloat = 112
     static let editIconSize: CGFloat = 20
     static let editIconSpacing: CGFloat = 4
-    static let remainingMinimumScale: CGFloat = 0.8
+    static let detailsTipContentWidth = detailsTipWidth - 2 * detailsTipHorizontalPadding
+    static let remainingColumnOffset = detailsTipPrimaryColumnWidth + detailsTipColumnSpacing
     static let editableRemainingWidth = detailsTipSecondaryColumnWidth - editIconSpacing - editIconSize
     static let detailsTipColumnSpacing: CGFloat = 8
     static let detailsTipSectionSpacing: CGFloat = 10
@@ -1360,7 +1361,7 @@ private struct QuotaEditButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(hovering ? 1 : 0.7)
+            .opacity(hovering ? 1 : 0.9)
             .background(.white.opacity(configuration.isPressed ? 0.22 : hovering ? 0.12 : 0),
                         in: RoundedRectangle(cornerRadius: 5))
             .onHover { hovering = $0 }
