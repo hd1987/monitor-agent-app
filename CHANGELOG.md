@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Changed
+- Hover over the Subscription row or use the card’s Edit Date action in VoiceOver to edit a Claude Code or Codex date. Choose a day, Today or +1 Month, then select Save to apply it.
+
 ## [0.16.1] - 2026-12-21
 
 ### Fixed
