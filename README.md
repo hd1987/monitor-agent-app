@@ -52,13 +52,13 @@ Download the latest `MonitorAgent.zip` from [Releases](https://github.com/hd1987
 ```bash
 git clone https://github.com/hd1987/monitor-agent-app.git
 cd monitor-agent-app
-swift build -c release
+swift build -c release -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$(xcrun --sdk macosx --show-sdk-path)"
 ```
 
 ### Run locally
 
 ```bash
-swift run MonitorAgent &
+swift run -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$(xcrun --sdk macosx --show-sdk-path)" MonitorAgent &
 pkill -f MonitorAgent
 ```
 

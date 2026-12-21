@@ -60,6 +60,7 @@ struct MonthCalendarView: View {
     let weekdayForeground: Color
     let appearance: (Date) -> MonthCalendarDayAppearance
     let onSelect: (Date) -> Void
+    var handlesReturn = false
 
     var body: some View {
         VStack(spacing: MonthCalendarLayout.verticalSpacing) {
@@ -134,6 +135,11 @@ struct MonthCalendarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(pressStyle)
+        .onKeyPress(.return) {
+            guard handlesReturn else { return .ignored }
+            action()
+            return .handled
+        }
         .accessibilityLabel(
             systemImage == "chevron.left" ? "Previous month" : "Next month"
         )
@@ -157,6 +163,11 @@ struct MonthCalendarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(pressStyle)
+        .onKeyPress(.return) {
+            guard handlesReturn else { return .ignored }
+            onSelect(date)
+            return .handled
+        }
         .accessibilityLabel(Self.accessibilityFormatter.string(from: date))
         .accessibilityValue(accessibilityValue(for: dayAppearance))
         .accessibilityAddTraits(dayAppearance == .selected ? .isSelected : [])

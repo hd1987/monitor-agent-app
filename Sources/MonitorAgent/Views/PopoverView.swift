@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct PopoverView: View {
+    @EnvironmentObject private var panel: PanelPresentationState
     @EnvironmentObject var store: AppStore
     @EnvironmentObject var theme: ThemeManager
     let onOpenGeneralSettings: () -> Void
@@ -25,7 +26,7 @@ struct PopoverView: View {
                 HeatmapView()
                     .allowsHitTesting(activeStatCardTip == nil)
                 ModelDistributionView()
-                SubscriptionQuotaView()
+                SubscriptionQuotaView(settings: store.quotaSettings, tipOwnership: $panel.quotaTip)
             } else {
                 ContentUnavailableView {
                     Label("No Agents Monitored", systemImage: "waveform.slash")
@@ -51,6 +52,44 @@ struct PopoverView: View {
                 style: .continuous
             )
         )
+        .onChange(of: store.appFilter) { panel.quotaTip = QuotaTipOwnership() }
+        .onChange(of: store.hasEnabledAgents) {
+            if !store.hasEnabledAgents { panel.quotaTip = QuotaTipOwnership() }
+        }
+        .disabled(panel.quotaTip.editingDate != nil)
+        .allowsHitTesting(panel.quotaTip.editingDate == nil)
+        .accessibilityHidden(panel.quotaTip.editingDate != nil)
+        .overlayPreferenceValue(QuotaEditorAnchor.self) { anchor in
+            if let anchor, let date = panel.quotaTip.editingDate,
+               let provider = panel.quotaTip.owner?.provider {
+                GeometryReader { proxy in
+                    let bottom = proxy[anchor]
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { panel.quotaTip = QuotaTipOwnership() }
+                        .accessibilityHidden(true)
+                    QuotaDateEditor(
+                        provider: provider, date: date, settings: store.quotaSettings,
+                        tip: $panel.quotaTip, displayedMonth: date
+                    )
+                    .fixedSize()
+                    .onGeometryChange(for: CGRect.self) { geometry in
+                        geometry.frame(in: .named("quotaPanel"))
+                    } action: { frame in
+                        if panel.quotaTip.editingDate != nil { panel.quotaTip.editorFrame = frame }
+                    }
+                    .frame(width: proxy.size.width, height: bottom.y, alignment: .bottomLeading)
+                    .offset(x: bottom.x - QuotaCardLayout.detailsTipWidth / 2,
+                            y: -QuotaCardLayout.tipHoverBridgeHeight)
+                }
+            }
+        }
+        .coordinateSpace(name: "quotaPanel")
+        .onContinuousHover { phase in
+            guard panel.quotaTip.editingDate == nil, let frame = panel.quotaTip.editorFrame else { return }
+            if case .active(let point) = phase, frame.contains(point) { return }
+            panel.quotaTip = QuotaTipOwnership()
+        }
         .preferredColorScheme(theme.colorScheme)
         .overlay {
             if isTimeRangePopoverPresented {

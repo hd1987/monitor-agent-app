@@ -84,6 +84,17 @@ final class PanelPresentationStateTests: XCTestCase {
         XCTAssertEqual(origin.y, 500)
     }
 
+    func testPinnedPanelEndsDateEditingWhenItLosesFocus() {
+        let state = PanelPresentationState()
+        state.togglePin()
+        state.setPanelFocused(true)
+        state.quotaTip.claim(QuotaTipOwner(provider: .codex))
+        state.quotaTip.editingDate = Date()
+        state.setPanelFocused(false)
+        XCTAssertTrue(state.isPinned)
+        XCTAssertEqual(state.quotaTip, QuotaTipOwnership())
+    }
+
     func testHidePanelShortcutHidesRegardlessOfAutomaticDismissalPolicy() {
         let panel = FloatingPanel()
         var didHide = false
@@ -102,9 +113,49 @@ final class PanelPresentationStateTests: XCTestCase {
             isARepeat: false,
             keyCode: UInt16(kVK_Escape)
         )!
+        let state = PanelPresentationState()
+        panel.presentationState = state
+        state.quotaTip.claim(QuotaTipOwner(provider: .codex))
+        state.quotaTip.editingDate = Date()
         panel.sendEvent(escape)
+        XCTAssertFalse(didHide)
+        XCTAssertNil(state.quotaTip.editingDate)
+        XCTAssertEqual(state.quotaTip.owner?.provider, .codex)
 
+        panel.sendEvent(escape)
         XCTAssertTrue(didHide)
+    }
+
+    func testEditorKeysCannotTriggerPanelActionsUntilReleased() throws {
+        let panel = FloatingPanel()
+        let state = PanelPresentationState()
+        panel.presentationState = state
+        var calls = 0
+        panel.onResetPosition = { calls += 1 }
+        panel.onCycleAppFilter = { _ in calls += 1 }
+        panel.onHide = { calls += 1 }
+
+        for (key, characters) in [(kVK_Tab, "\t"), (kVK_Return, "\r"), (kVK_Escape, "\u{1b}")] {
+            func event(_ type: NSEvent.EventType, repeatKey: Bool = false) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.keyEvent(
+                    with: type, location: .zero, modifierFlags: [], timestamp: 0,
+                    windowNumber: panel.windowNumber, context: nil,
+                    characters: characters, charactersIgnoringModifiers: characters,
+                    isARepeat: repeatKey, keyCode: UInt16(key)
+                ))
+            }
+
+            calls = 0
+            state.quotaTip.claim(QuotaTipOwner(provider: .codex))
+            state.quotaTip.editingDate = Date()
+            panel.sendEvent(try event(.keyDown))
+            state.quotaTip.editingDate = nil
+            panel.sendEvent(try event(.keyDown, repeatKey: true))
+            XCTAssertEqual(calls, 0)
+            panel.sendEvent(try event(.keyUp))
+            panel.sendEvent(try event(.keyDown))
+            XCTAssertEqual(calls, 1)
+        }
     }
 
     func testRefreshPanelShortcutInvokesRefreshOnceAndConsumesRepeats() {

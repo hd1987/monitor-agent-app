@@ -14,7 +14,7 @@ When you say "release vX.Y.Z", the agent will:
 1. Confirm the worktree state and keep unrelated user changes untouched
 2. Move `[Unreleased]` entries in `CHANGELOG.md` to `[X.Y.Z] - YYYY-MM-DD`
 3. Add a new empty `[Unreleased]` section at top
-4. Run release verification (`swift test`, `swift build`, `swift build -c release`, `git diff --check`)
+4. Run the [verification commands](#verification-commands) below
 5. Commit with exactly `Release vX.Y.Z`
 6. Tag the same commit as `vX.Y.Z`
 
@@ -33,9 +33,9 @@ Triggered by push to `main`. The workflow (`.github/workflows/release.yml`):
 1. Finds the latest tag reachable from `main`
 2. Skips if no tag is reachable or the GitHub Release already exists
 3. Reads release metadata from that tag and checks out the exact tagged commit
-4. Selects Xcode 26.6 on the macOS 26 runner
-5. Verifies the selected macOS SDK is 26.5, matching local development builds
-6. Runs `swift build -c release`
+4. Selects Xcode 27.3 on the GitHub-hosted `xcode-27` runner
+5. Verifies the selected macOS SDK is 27.3, matching local development builds
+6. Builds the release binary with an explicit Clang SDK root and checks the linked SDK and minimum macOS version before packaging
 7. Packages `MonitorAgent.app` with `Info.plist` values derived from the tag and changelog (`CFBundleShortVersionString`, `CFBundleVersion`, `MonitorAgentGitCommit`, `MonitorAgentReleaseDate`, `LSUIElement=true`)
 8. Copies `AppIcon.icns` and the SwiftPM resource bundle into the app bundle
 9. Ad-hoc code signs the app (`codesign -s -`)
@@ -81,9 +81,13 @@ Use these before release prep and after documentation/process changes:
 
 ```bash
 swift test
-swift build
-swift build -c release
+sdk_path="$(xcrun --sdk macosx --show-sdk-path)"
+link_flags=(-Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$sdk_path")
+swift build "${link_flags[@]}"
+swift build -c release "${link_flags[@]}"
+xcrun vtool -show-build .build/debug/MonitorAgent
+xcrun vtool -show-build .build/release/MonitorAgent
 git diff --check
 ```
 
-The release workflow additionally asserts Xcode 26.6 and macOS SDK 26.5 so native SwiftUI controls use the same linked SDK behavior as local development.
+With Xcode 27.3, SwiftPM can select SDK 27.3 while the linker records the deployment target as the SDK version. Passing `-isysroot` to Clang during linking keeps the two versions distinct. Both binaries should report `platform MACOS`, `minos 14.0` and `sdk 27.3`. CI rejects a release binary with missing or mismatched values.

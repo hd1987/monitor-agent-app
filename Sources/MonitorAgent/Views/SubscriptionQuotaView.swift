@@ -2,7 +2,8 @@ import SwiftUI
 
 struct SubscriptionQuotaView: View {
     @EnvironmentObject var store: AppStore
-    @State private var tipOwnership = QuotaTipOwnership()
+    @ObservedObject var settings: QuotaSettings
+    @Binding var tipOwnership: QuotaTipOwnership
 
     private var providers: [QuotaProviderID] {
         store.visibleQuotaProviders
@@ -18,9 +19,10 @@ struct SubscriptionQuotaView: View {
                                 provider: provider,
                                 snapshot: cardState.snapshot,
                                 refreshPhase: store.quotaRefreshPhase(for: provider),
-                                expirationDate: store.quotaExpirationDate(for: provider),
+                                expirationDate: settings.expirationDate(for: provider),
                                 presentationDate: cardState.presentedAt,
-                                tipOwnership: $tipOwnership
+                                tipOwnership: $tipOwnership,
+                                settings: settings
                             )
                         }
                     }
@@ -48,6 +50,7 @@ struct SubscriptionQuotaCard: View {
     let expirationDate: Date?
     let presentationDate: Date
     @Binding var tipOwnership: QuotaTipOwnership
+    var settings: QuotaSettings = .shared
 
     var body: some View {
         let presentation = QuotaDetailsPresentation.make(
@@ -55,7 +58,8 @@ struct SubscriptionQuotaCard: View {
             snapshot: snapshot,
             refreshPhase: refreshPhase,
             expirationDate: expirationDate,
-            now: presentationDate
+            now: presentationDate,
+            subscriptionNow: Date()
         )
 
         HStack(spacing: 0) {
@@ -83,6 +87,11 @@ struct SubscriptionQuotaCard: View {
                     .onChange(of: proxy.size.width) { _, newValue in cardWidth = newValue }
             }
         )
+        .onChange(of: expirationDate) {
+            if tipOwnership.owns(tipOwner) {
+                tipOwnership.validate(expirationDate)
+            }
+        }
         .onChange(of: tipOwnership.owner) { _, owner in
             withAnimation(MainPanelMotion.presentation(reduceMotion: reduceMotion)) {
                 if owner != tipOwner {
@@ -93,12 +102,12 @@ struct SubscriptionQuotaCard: View {
         .onContinuousHover { phase in
             switch phase {
             case .active(let location):
-                guard presentation.hasContent else { return }
+                guard presentation.hasContent, tipOwnership.editingDate == nil else { return }
                 if !tipOwnership.owns(tipOwner) {
                     tipAnchorX = location.x
                 }
                 withAnimation(MainPanelMotion.presentation(reduceMotion: reduceMotion)) {
-                    tipOwnership.claim(tipOwner)
+                    if !tipOwnership.owns(tipOwner) { tipOwnership.claim(tipOwner) }
                     tipHoverState.triggerHoverChanged(true)
                 }
             case .ended:
@@ -114,7 +123,16 @@ struct SubscriptionQuotaCard: View {
                     width: QuotaCardLayout.detailsTipWidth,
                     onHoverChanged: tipSurfaceHoverChanged
                 ) {
-                    QuotaDetailsTip(presentation: presentation)
+                    QuotaDetailsTip(
+                        presentation: presentation,
+                        footer: expirationDate.map { date in
+                            ExpirationActions(provider: provider, date: date, settings: settings, tip: $tipOwnership)
+                        }
+                    )
+                }
+                .opacity(tipOwnership.editingDate == nil ? 1 : 0)
+                .anchorPreference(key: QuotaEditorAnchor.self, value: .bottom) {
+                    tipOwnership.editingDate == nil ? nil : $0
                 }
                 .offset(x: clampedTipX, y: -QuotaCardLayout.cardHeight)
                 .transition(
@@ -138,6 +156,9 @@ struct SubscriptionQuotaCard: View {
 
     private func tipSurfaceHoverChanged(_ hovering: Bool) {
         guard tipOwnership.owns(tipOwner) else { return }
+        if hovering, tipOwnership.editingDate == nil, tipOwnership.editorFrame != nil {
+            tipOwnership.editorFrame = nil
+        }
         withAnimation(MainPanelMotion.presentation(reduceMotion: reduceMotion)) {
             tipHoverState.surfaceHoverChanged(hovering)
         }
@@ -148,6 +169,7 @@ struct SubscriptionQuotaCard: View {
 
     private func reconcileTipPresentation() {
         DispatchQueue.main.async {
+            guard tipOwnership.editingDate == nil else { return }
             withAnimation(MainPanelMotion.presentation(reduceMotion: reduceMotion)) {
                 tipHoverState.reconcilePresentation()
                 if !tipHoverState.isPresented {
@@ -330,19 +352,31 @@ struct QuotaTipOwner: Equatable {
 
 struct QuotaTipOwnership: Equatable {
     private(set) var owner: QuotaTipOwner?
+    var editingDate: Date?
+    // Keep a path back to the shorter details tip after picking a date near the top.
+    var editorFrame: CGRect?
+    var change: ExpirationChange?
+
+    mutating func validate(_ date: Date?) {
+        if change?.updated != date { change = nil }
+        if let editingDate, editingDate != date { self = Self() }
+    }
 
     mutating func claim(_ owner: QuotaTipOwner) {
+        guard editingDate == nil, self.owner != owner else { return }
+        change = nil
+        editorFrame = nil
         self.owner = owner
     }
 
     mutating func release(_ owner: QuotaTipOwner) {
-        guard self.owner == owner else { return }
-        self.owner = nil
+        guard editingDate == nil, self.owner == owner else { return }
+        self = Self()
     }
 
     mutating func retainProviders(_ providers: [QuotaProviderID]) {
         guard let owner, !providers.contains(owner.provider) else { return }
-        self.owner = nil
+        self = Self()
     }
 
     func owns(_ owner: QuotaTipOwner) -> Bool {
@@ -589,6 +623,7 @@ struct QuotaDetailsPresentation: Equatable {
         refreshPhase: QuotaRefreshPhase,
         expirationDate: Date?,
         now: Date,
+        subscriptionNow: Date? = nil,
         calendar: Calendar = .current
     ) -> QuotaDetailsPresentation {
         let isAvailable = snapshot?.status == .available
@@ -673,13 +708,13 @@ struct QuotaDetailsPresentation: Equatable {
             QuotaSubscriptionPresentation(
                 distanceText: QuotaExpirationCountdown.text(
                     to: $0,
-                    now: now,
+                    now: subscriptionNow ?? now,
                     calendar: calendar
                 ),
                 expirationText: SubscriptionExpiration.dateText($0),
                 status: SubscriptionExpiration.status(
                     for: $0,
-                    now: now,
+                    now: subscriptionNow ?? now,
                     calendar: calendar
                 )
             )
@@ -765,6 +800,7 @@ enum QuotaResetCountdown {
 struct QuotaDetailsTip: View {
     @EnvironmentObject private var theme: ThemeManager
     let presentation: QuotaDetailsPresentation
+    var footer: ExpirationActions? = nil
 
     var body: some View {
         Grid(
@@ -780,6 +816,10 @@ struct QuotaDetailsTip: View {
             ForEach(Array(presentation.sections.enumerated()), id: \.offset) { index, section in
                 if index > 0 { sectionDivider }
                 sectionRows(section)
+            }
+            if let footer {
+                sectionDivider
+                footer.gridCellColumns(3)
             }
         }
         .foregroundStyle(theme.tooltipForeground)
@@ -1229,4 +1269,121 @@ enum QuotaCardLayout {
     static let detailsTipSectionSpacing: CGFloat = 10
     static let detailsTipItemSpacing: CGFloat = 8
     static let tipHoverBridgeHeight: CGFloat = 6
+}
+
+struct QuotaEditorAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGPoint>? { nil }
+    static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct ExpirationActions: View {
+    let provider: QuotaProviderID
+    let date: Date
+    let settings: QuotaSettings
+    @Binding var tip: QuotaTipOwnership
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if let change = tip.change, change.provider == provider, change.updated == date {
+                Button("Undo") {
+                    settings.replaceExpiration(for: provider, expected: change.updated, with: change.previous)
+                    tip.change = nil
+                }
+                Spacer()
+                Label("Date updated", systemImage: "checkmark")
+            } else {
+                Button("Edit Date…") { tip.editingDate = date }
+                Spacer()
+                let calendar = Calendar.current
+                if let next = ExpirationChange.nextMonth(after: date, calendar: calendar) {
+                    Button("+1 Month → \(Self.preview(next, from: date, calendar: calendar))") {
+                        tip.change = settings.replaceExpiration(for: provider, expected: date, with: next)
+                    }
+                    .accessibilityHint("Updates the local subscription date only")
+                }
+            }
+        }
+        .font(.system(size: 11, weight: .medium))
+        .buttonStyle(QuotaDateButtonStyle())
+        .lineLimit(1)
+    }
+
+    static func preview(_ next: Date, from date: Date, calendar: Calendar) -> String {
+        let style = Date.FormatStyle(
+            locale: Locale(identifier: "en_US"),
+            calendar: calendar,
+            timeZone: calendar.timeZone
+        ).month(.abbreviated).day()
+        let sameYear = calendar.isDate(date, equalTo: next, toGranularity: .year)
+        return next.formatted(sameYear ? style : style.year())
+    }
+}
+
+private struct QuotaDateButtonStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+            .background(.white.opacity(configuration.isPressed ? 0.22 : hovering ? 0.12 : 0),
+                        in: RoundedRectangle(cornerRadius: 5))
+            .onHover { hovering = $0 }
+    }
+}
+
+struct QuotaDateEditor: View {
+    let provider: QuotaProviderID
+    let date: Date
+    let settings: QuotaSettings
+    @Binding var tip: QuotaTipOwnership
+    @State var displayedMonth: Date
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Button { tip.editingDate = nil } label: {
+                    Label("Back", systemImage: "chevron.left")
+                }
+                .onKeyPress(.return) {
+                    tip.editingDate = nil
+                    return .handled
+                }
+                Spacer()
+                Text(QuotaSettingsCopy.expirationPickerTitle)
+            }
+            MonthCalendarView(
+                displayedMonth: $displayedMonth,
+                weekdayForeground: .secondary,
+                appearance: { day in
+                    if Calendar.current.isDate(day, inSameDayAs: date) { return .selected }
+                    return Calendar.current.isDateInToday(day) ? .today : .standard
+                },
+                onSelect: select,
+                handlesReturn: true
+            )
+            Divider()
+            Button(QuotaSettingsCopy.today) { select(Date()) }
+                .onKeyPress(.return) {
+                    select(Date())
+                    return .handled
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .font(.system(size: 11, weight: .medium))
+        .buttonStyle(QuotaDateButtonStyle())
+        .focusSection()
+        .padding(10)
+        .frame(width: QuotaCardLayout.detailsTipWidth)
+        .mainPanelTooltipSurface()
+        .environment(\.colorScheme, .dark)
+    }
+
+    private func select(_ day: Date) {
+        tip.change = settings.replaceExpiration(for: provider, expected: date, with: Calendar.current.startOfDay(for: day))
+        tip.editingDate = nil
+    }
 }

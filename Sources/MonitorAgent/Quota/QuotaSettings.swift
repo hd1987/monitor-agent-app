@@ -54,3 +54,47 @@ final class QuotaSettings: ObservableObject {
         static let cursorQuotaEnabled = "quotaCursorEnabled"
     }
 }
+
+struct ExpirationDraft {
+    private var original: Date?
+    var date: Date?
+
+    var isEdited: Bool { date != original }
+
+    mutating func synchronize(_ saved: Date?) {
+        if !isEdited { date = saved }
+        original = saved
+    }
+
+    mutating func reset(_ saved: Date?) {
+        original = saved
+        date = saved
+    }
+}
+
+struct ExpirationChange: Equatable {
+    let provider: QuotaProviderID
+    let previous: Date
+    let updated: Date
+
+    static func nextMonth(after date: Date, calendar: Calendar = .current) -> Date? {
+        calendar.date(byAdding: .month, value: 1, to: calendar.startOfDay(for: date))
+            .map { calendar.startOfDay(for: $0) }
+    }
+}
+
+extension QuotaSettings {
+    @discardableResult
+    func replaceExpiration(
+        for provider: QuotaProviderID, expected: Date, with updated: Date
+    ) -> ExpirationChange? {
+        guard expirationDate(for: provider) == expected else { return nil }
+        guard updated != expected else { return nil }
+        switch provider {
+        case .claude: claudeExpirationDate = updated
+        case .codex: codexExpirationDate = updated
+        case .cursor: return nil
+        }
+        return ExpirationChange(provider: provider, previous: expected, updated: updated)
+    }
+}
