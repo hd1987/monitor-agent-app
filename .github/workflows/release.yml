@@ -119,6 +119,13 @@ jobs:
           cp Sources/MonitorAgent/Resources/AppIcon.icns "$RES_DIR/AppIcon.icns"
           cp -R .build/release/MonitorAgent_MonitorAgent.bundle "$RES_DIR/"
 
+          # Installers through v0.16.0 check the flat path before and after replacement.
+          BUNDLE="$RES_DIR/MonitorAgent_MonitorAgent.bundle"
+          if [ -d "$BUNDLE/Contents/Resources/Icons" ] && [ ! -e "$BUNDLE/Icons" ]; then
+            ln -s Contents/Resources/Icons "$BUNDLE/Icons"
+          fi
+          test -s "$BUNDLE/Icons/menubar.svg"
+
           cat > MonitorAgent.app/Contents/Info.plist << EOF
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -159,6 +166,32 @@ jobs:
       - name: Create zip
         if: steps.tag.outputs.skip == 'false'
         run: ditto -c -k --keepParent MonitorAgent.app MonitorAgent.zip
+
+      - name: Verify ZIP with the v0.15.14 installer
+        if: steps.tag.outputs.skip == 'false'
+        shell: bash
+        env:
+          EXPECTED_TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          CHECK_DIR="$(mktemp -d "$RUNNER_TEMP/legacy-install.XXXXXXXX")"
+          # Pin the historical installer independently of the current release.
+          git show c0f244a164ef2ddde0794d2afc043bb8698698a2:Sources/MonitorAgent/AppInstaller.swift > "$CHECK_DIR/AppInstaller.swift"
+          cat > "$CHECK_DIR/main.swift" <<'SWIFT'
+          import Foundation
+          let archive = URL(fileURLWithPath: CommandLine.arguments[1])
+          let destination = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+          guard AppInstaller.install(zipURL: archive, destinationURL: destination) else {
+              fatalError("The legacy installer rejected the release ZIP.")
+          }
+          SWIFT
+          swiftc "$CHECK_DIR/AppInstaller.swift" "$CHECK_DIR/main.swift" -o "$CHECK_DIR/install"
+          DEST="$CHECK_DIR/MonitorAgent.app"
+          mkdir "$DEST"
+          touch "$DEST/previous-installation"
+          "$CHECK_DIR/install" "$PWD/MonitorAgent.zip" "$DEST"
+          test ! -e "$DEST/previous-installation"
+          test "$(plutil -extract CFBundleVersion raw "$DEST/Contents/Info.plist")" = "$EXPECTED_TAG"
+          codesign --verify --deep --strict "$DEST"
 
       - name: Extract changelog
         if: steps.tag.outputs.skip == 'false'

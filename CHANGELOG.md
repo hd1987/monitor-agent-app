@@ -6,6 +6,12 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+## [0.16.1] - 2026-12-21
+
+### Fixed
+- Restore in-app updates from older releases by supporting both SwiftPM resource bundle layouts.
+- Show which installation step failed when an update cannot be installed.
+
 ## [0.16.0] - 2026-12-21
 
 ### Added
