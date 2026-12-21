@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Carbon.HIToolbox
 import Combine
 import Darwin
 
@@ -55,6 +56,7 @@ enum PanelPositioning {
 }
 
 final class PanelPresentationState: ObservableObject {
+    @Published var quotaTip = QuotaTipOwnership()
     @Published private(set) var isPinned = false
     @Published private(set) var isPanelFocused = false
     private(set) var hasCustomPosition = false
@@ -69,6 +71,7 @@ final class PanelPresentationState: ObservableObject {
 
     func setPanelFocused(_ isFocused: Bool) {
         isPanelFocused = isFocused
+        if !isFocused, quotaTip.editingDate != nil { quotaTip = QuotaTipOwnership() }
     }
 
     func allowsDismissal(for reason: PanelDismissalReason) -> Bool {
@@ -231,7 +234,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.allowsAutomaticDismissal = { [weak self] in
             self?.panelPresentationState.allowsDismissal(for: .automatic) ?? true
         }
+        panel.presentationState = panelPresentationState
         panel.onHide = { [weak self] in
+            self?.panelPresentationState.quotaTip = QuotaTipOwnership()
             self?.store.panelDidClose()
         }
         panel.onUserMove = { [weak self] in
@@ -652,6 +657,8 @@ enum SettingsWindowToolbar {
 final class FloatingPanel: NSPanel, NSWindowDelegate {
     /// Exposed for theme updates
     private(set) var backgroundLayer: CALayer?
+    private var editorKeysDown: Set<UInt16> = []
+    weak var presentationState: PanelPresentationState?
     var onHide: (() -> Void)?
     var allowsAutomaticDismissal: (() -> Bool)?
     var onUserMove: (() -> Void)?
@@ -745,8 +752,21 @@ final class FloatingPanel: NSPanel, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
 
     override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, handlePanelShortcut(event) {
-            return
+        if event.type == .keyUp {
+            editorKeysDown.remove(event.keyCode)
+        } else if event.type == .keyDown {
+            if presentationState?.quotaTip.editingDate != nil {
+                editorKeysDown.insert(event.keyCode)
+                if event.keyCode == UInt16(kVK_Escape) {
+                    presentationState?.quotaTip.editingDate = nil
+                    return
+                }
+            } else {
+                if event.isARepeat, editorKeysDown.contains(event.keyCode) { return }
+                // A fresh press also recovers from a key-up delivered to another window.
+                editorKeysDown.remove(event.keyCode)
+                if handlePanelShortcut(event) { return }
+            }
         }
         super.sendEvent(event)
     }

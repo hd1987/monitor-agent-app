@@ -141,7 +141,7 @@ final class AppStore: ObservableObject {
     private let monitoringSettings: AgentMonitoringSettings
     private let currentDateProvider: () -> Date
     private let quotaService: QuotaRefreshing
-    private let quotaSettings: QuotaSettings
+    let quotaSettings: QuotaSettings
     private let quotaCache: QuotaSnapshotCaching?
     private let cursorSpendRefresher: CursorSpendRefreshing?
     private let cursorAccountResolver: CursorAccountResolving?

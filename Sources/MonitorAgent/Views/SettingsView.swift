@@ -82,8 +82,8 @@ struct SettingsView: View {
     @State private var draftGlobalShortcut: GlobalShortcut?
     @State private var draftPanelShortcuts: [String: GlobalShortcut?] = [:]
     @State private var draftLaunchAtLogin: Bool = false
-    @State private var draftClaudeExpirationDate: Date?
-    @State private var draftCodexExpirationDate: Date?
+    @State private var draftClaudeExpirationDate = ExpirationDraft()
+    @State private var draftCodexExpirationDate = ExpirationDraft()
     @State private var draftCursorQuotaEnabled = false
 
     // Config drafts
@@ -195,6 +195,12 @@ struct SettingsView: View {
             loadCategory(selectedCategory)
             isSidebarFocused = true
         }
+        .onReceive(store.quotaSettings.$claudeExpirationDate) { saved in
+            draftClaudeExpirationDate.synchronize(saved)
+        }
+        .onReceive(store.quotaSettings.$codexExpirationDate) { saved in
+            draftCodexExpirationDate.synchronize(saved)
+        }
         .onChange(of: selectedCategory) {
             showSaveSuccess = false
             loadCategory(selectedCategory)
@@ -234,8 +240,8 @@ struct SettingsView: View {
                 draftRefreshInterval: $draftRefreshInterval,
                 draftEnabledAgents: $draftEnabledAgents,
                 draftLaunchAtLogin: $draftLaunchAtLogin,
-                draftClaudeExpirationDate: $draftClaudeExpirationDate,
-                draftCodexExpirationDate: $draftCodexExpirationDate,
+                draftClaudeExpirationDate: $draftClaudeExpirationDate.date,
+                draftCodexExpirationDate: $draftCodexExpirationDate.date,
                 draftCursorQuotaEnabled: $draftCursorQuotaEnabled
             )
         case .shortcuts:
@@ -292,8 +298,8 @@ struct SettingsView: View {
             draftRefreshInterval = RefreshSettings.shared.interval
             draftEnabledAgents = store.enabledAgents
             draftLaunchAtLogin = LaunchAtLoginController.shared.launchAtLogin
-            draftClaudeExpirationDate = QuotaSettings.shared.claudeExpirationDate
-            draftCodexExpirationDate = QuotaSettings.shared.codexExpirationDate
+            draftClaudeExpirationDate.reset(store.quotaSettings.claudeExpirationDate)
+            draftCodexExpirationDate.reset(store.quotaSettings.codexExpirationDate)
             draftCursorQuotaEnabled = QuotaSettings.shared.cursorQuotaEnabled
         case .shortcuts:
             draftGlobalShortcut = GlobalShortcutController.shared.shortcut
@@ -337,8 +343,14 @@ struct SettingsView: View {
         case .general:
             themeManager.theme = draftTheme
             LaunchAtLoginController.shared.launchAtLogin = draftLaunchAtLogin
-            QuotaSettings.shared.claudeExpirationDate = draftClaudeExpirationDate
-            QuotaSettings.shared.codexExpirationDate = draftCodexExpirationDate
+            if draftClaudeExpirationDate.isEdited {
+                store.quotaSettings.claudeExpirationDate = draftClaudeExpirationDate.date
+                draftClaudeExpirationDate.reset(store.quotaSettings.claudeExpirationDate)
+            }
+            if draftCodexExpirationDate.isEdited {
+                store.quotaSettings.codexExpirationDate = draftCodexExpirationDate.date
+                draftCodexExpirationDate.reset(store.quotaSettings.codexExpirationDate)
+            }
             QuotaSettings.shared.cursorQuotaEnabled = draftCursorQuotaEnabled
             store.updateEnabledAgents(draftEnabledAgents)
             RefreshSettings.shared.interval = draftRefreshInterval
