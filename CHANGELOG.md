@@ -6,6 +6,11 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-21
+
+### Added
+- Edit the saved subscription date for Claude Code or Codex directly in the quota tooltip, or advance it by one month with a date preview and an Undo action.
+
 ## [0.15.14] - 2026-10-26
 
 ### Changed
