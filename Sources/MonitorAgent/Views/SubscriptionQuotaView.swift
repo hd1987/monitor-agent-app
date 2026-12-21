@@ -827,9 +827,11 @@ enum QuotaResetCountdown {
 
 struct QuotaDetailsTip: View {
     @EnvironmentObject private var theme: ThemeManager
+    @Environment(\.layoutDirection) private var layoutDirection
     let presentation: QuotaDetailsPresentation
     var editDate: (() -> Void)? = nil
     var saveRevision = 0
+    @State var subscriptionHovered = false
 
     var body: some View {
         Grid(
@@ -845,6 +847,16 @@ struct QuotaDetailsTip: View {
             ForEach(Array(presentation.sections.enumerated()), id: \.offset) { index, section in
                 if index > 0 { sectionDivider }
                 sectionRows(section)
+            }
+        }
+        .overlayPreferenceValue(QuotaRemainingAnchor.self) { anchor in
+            if let anchor, let editDate {
+                GeometryReader { proxy in
+                    QuotaEditOverlay(
+                        remaining: proxy[anchor], width: proxy.size.width, layoutDirection: layoutDirection,
+                        hovered: $subscriptionHovered, editDate: editDate
+                    )
+                }
             }
         }
         .foregroundStyle(theme.tooltipForeground)
@@ -974,7 +986,7 @@ private struct QuotaDetailHeaderRow: View {
     }
 }
 
-struct QuotaDetailRow: View {
+private struct QuotaDetailRow: View {
     @EnvironmentObject private var theme: ThemeManager
     let status: QuotaStatus
     let primaryText: String
@@ -983,7 +995,6 @@ struct QuotaDetailRow: View {
     var accessibilityPrimaryText: String? = nil
     var editDate: (() -> Void)? = nil
     var saveRevision = 0
-    @State var rowHovered = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1014,33 +1025,10 @@ struct QuotaDetailRow: View {
         .frame(width: QuotaCardLayout.detailsTipPrimaryColumnWidth, alignment: .leading)
 
         QuotaDetailValueText(text: secondaryText, role: .remaining)
-            .overlay(alignment: .trailing) {
-                if let editDate {
-                    Button(action: editDate) {
-                        Image(systemName: "pencil")
-                            .font(.system(size: 12, weight: .bold))
-                            .frame(width: QuotaCardLayout.editIconSize, height: QuotaCardLayout.editIconSize)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(QuotaEditButtonStyle())
-                    .help("Edit Date")
-                    .opacity(rowHovered ? 1 : 0)
-                    .allowsHitTesting(rowHovered)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: rowHovered)
-                    .offset(x: QuotaCardLayout.editIconSize + QuotaCardLayout.editIconSpacing)
-                }
+            .anchorPreference(key: QuotaRemainingAnchor.self, value: .bounds) {
+                editDate == nil ? nil : $0
             }
             .frame(width: QuotaCardLayout.detailsTipSecondaryColumnWidth, alignment: .leading)
-            .background(alignment: .leading) {
-                if editDate != nil {
-                    // Span the gaps between cells without changing the grid's row height.
-                    Color.clear
-                        .frame(width: QuotaCardLayout.detailsTipContentWidth, height: QuotaCardLayout.editIconSize)
-                        .contentShape(Rectangle())
-                        .onHover { rowHovered = $0 }
-                        .offset(x: -QuotaCardLayout.remainingColumnOffset)
-                }
-            }
 
         QuotaDetailValueText(text: tertiaryText, role: .date)
             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -1353,6 +1341,92 @@ struct QuotaEditorAnchor: PreferenceKey {
     static var defaultValue: Anchor<CGPoint>? { nil }
     static func reduce(value: inout Anchor<CGPoint>?, nextValue: () -> Anchor<CGPoint>?) {
         value = nextValue() ?? value
+    }
+}
+
+private struct QuotaRemainingAnchor: PreferenceKey {
+    static var defaultValue: Anchor<CGRect>? { nil }
+
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
+        value = nextValue() ?? value
+    }
+}
+
+struct QuotaEditTrackingArea: NSViewRepresentable {
+    @Binding var hovered: Bool
+
+    final class TrackingView: NSView {
+        var onHover: ((Bool) -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { onHover?(true) }
+        override func mouseExited(with event: NSEvent) { onHover?(false) }
+    }
+
+    func makeNSView(context: Context) -> TrackingView {
+        let view = TrackingView()
+        // Keep visibleRect inside the row even when the hosting view is larger.
+        view.clipsToBounds = true
+        // AppKit keeps this area in sync with the row even when the button changes hit testing.
+        view.addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+            owner: view, userInfo: nil
+        ))
+        return view
+    }
+
+    func updateNSView(_ view: TrackingView, context: Context) {
+        view.onHover = { hovered = $0 }
+    }
+}
+
+struct QuotaEditOverlay: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let remaining: CGRect
+    let width: CGFloat
+    let layoutDirection: LayoutDirection
+    @Binding var hovered: Bool
+    let editDate: () -> Void
+
+    var hoverFrame: CGRect {
+        let size = QuotaCardLayout.editIconSize
+        return CGRect(x: 0, y: remaining.midY - size / 2, width: width, height: size)
+    }
+
+    var buttonFrame: CGRect {
+        let size = QuotaCardLayout.editIconSize
+        // Resolved anchors use physical coordinates, while position mirrors in RTL.
+        let trailing = layoutDirection == .rightToLeft ? width - remaining.minX : remaining.maxX
+        return CGRect(x: trailing + QuotaCardLayout.editIconSpacing,
+                      y: hoverFrame.minY, width: size, height: size)
+    }
+
+    func activate() {
+        guard hovered else { return }
+        editDate()
+    }
+
+    var body: some View {
+        QuotaEditTrackingArea(hovered: $hovered)
+            .frame(width: hoverFrame.width, height: hoverFrame.height)
+            .overlay {
+                Button(action: activate) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 12, weight: .bold))
+                        .frame(width: buttonFrame.width, height: buttonFrame.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(QuotaEditButtonStyle())
+                .help("Edit Date")
+                .accessibilityHidden(true)
+                .disabled(!hovered)
+                .opacity(hovered ? 1 : 0)
+                .allowsHitTesting(hovered)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
+                .position(x: buttonFrame.midX, y: hoverFrame.height / 2)
+            }
+            .onDisappear { hovered = false }
+            .position(x: hoverFrame.midX, y: hoverFrame.midY)
     }
 }
 

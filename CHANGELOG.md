@@ -6,6 +6,9 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+### Fixed
+- Keep the Subscription edit pencil visible and clickable when moving the pointer onto it.
+
 ## [0.16.3] - 2026-12-21
 
 ### Fixed

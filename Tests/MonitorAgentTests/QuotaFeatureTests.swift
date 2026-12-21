@@ -705,23 +705,30 @@ final class QuotaFeatureTests: XCTestCase {
         }
     }
 
+    private func subscriptionTip(_ text: String) -> QuotaDetailsPresentation {
+        QuotaDetailsPresentation(
+            usageWindows: [QuotaWindowPresentation(
+                label: "5h", remainingPercent: 49, countdownText: "3h 6m",
+                absoluteResetText: "Dec 21, 19:13", status: .healthy
+            )],
+            resetCredits: QuotaResetCreditsPresentation(
+                count: 1,
+                items: [QuotaResetCreditPresentation(
+                    countdownText: "5d", absoluteExpirationText: "Dec 26, 13:02", status: .healthy
+                )],
+                status: .healthy
+            ),
+            subscription: QuotaSubscriptionPresentation(
+                distanceText: text, expirationText: "Jan 22, 2027", status: .healthy
+            ),
+            refreshFailure: nil
+        )
+    }
+
     @MainActor
     func testEditOverlayPreservesSubscriptionTypographyAndRowHeight() throws {
         func render(_ editable: Bool) throws -> NSBitmapImageRep {
-            let presentation = QuotaDetailsPresentation(
-                usageWindows: [],
-                resetCredits: QuotaResetCreditsPresentation(
-                    count: 1,
-                    items: [QuotaResetCreditPresentation(
-                        countdownText: "5d", absoluteExpirationText: "Dec 26, 13:02", status: .healthy
-                    )],
-                    status: .healthy
-                ),
-                subscription: QuotaSubscriptionPresentation(
-                    distanceText: "32d", expirationText: "Jan 22, 2027", status: .healthy
-                ),
-                refreshFailure: nil
-            )
+            let presentation = subscriptionTip("32d")
             let host = NSHostingView(rootView: QuotaDetailsTip(
                 presentation: presentation, editDate: editable ? {} : nil
             ).environmentObject(ThemeManager.shared))
@@ -743,19 +750,115 @@ final class QuotaFeatureTests: XCTestCase {
     }
 
     @MainActor
-    func testSubscriptionHoverOnlyChangesPixelsBesideRemainingText() throws {
-        func render(_ text: String, hovered: Bool) throws -> NSBitmapImageRep {
-            let grid = Grid(alignment: .leading, horizontalSpacing: QuotaCardLayout.detailsTipColumnSpacing) {
-                QuotaDetailRow(
-                    status: .healthy, primaryText: "Subscription", secondaryText: text,
-                    tertiaryText: "Jan 22, 2027", editDate: {}, rowHovered: hovered
-                )
-            }
-            .frame(width: QuotaCardLayout.detailsTipContentWidth)
-            .padding(.vertical, 8)
+    func testSubscriptionHoverCoversTextGapAndPencil() {
+        let overlay = QuotaEditOverlay(
+            remaining: CGRect(x: 104, y: 32, width: 18, height: 12),
+            width: QuotaCardLayout.detailsTipContentWidth,
+            layoutDirection: .leftToRight,
+            hovered: .constant(false),
+            editDate: {}
+        )
+        XCTAssertEqual(overlay.hoverFrame, CGRect(x: 0, y: 28, width: 300, height: 20))
+        XCTAssertEqual(overlay.buttonFrame, CGRect(x: 126, y: 28, width: 20, height: 20))
+        XCTAssertTrue(overlay.hoverFrame.contains(overlay.buttonFrame))
+    }
+
+    @MainActor
+    func testSubscriptionHoverRoutesPointerEventsToPencil() throws {
+        var edits = 0
+        let tip = QuotaDetailsTip(presentation: subscriptionTip("32d"), editDate: { edits += 1 })
             .environmentObject(ThemeManager.shared)
             .environment(\.layoutDirection, .leftToRight)
-            let host = NSHostingView(rootView: grid)
+        let host = NSHostingView(rootView: tip)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: host.fittingSize),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.contentView = host
+        window.acceptsMouseMovedEvents = true
+        window.alphaValue = 0
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+
+        func findTracker(_ view: NSView) -> QuotaEditTrackingArea.TrackingView? {
+            if let tracker = view as? QuotaEditTrackingArea.TrackingView { return tracker }
+            for child in view.subviews {
+                if let tracker = findTracker(child) { return tracker }
+            }
+            return nil
+        }
+        let tracker = try XCTUnwrap(findTracker(host))
+        let area = try XCTUnwrap(tracker.trackingAreas.first { $0.owner === tracker })
+        XCTAssertTrue(area.options.contains([.mouseEnteredAndExited, .activeAlways, .inVisibleRect]))
+        let frame = tracker.convert(tracker.visibleRect, to: nil)
+        XCTAssertEqual(frame.minX, 10, accuracy: 0.5)
+        XCTAssertEqual(frame.width, 300, accuracy: 0.5)
+        XCTAssertEqual(frame.height, 20, accuracy: 0.5)
+        XCTAssertEqual(frame.midY, 15, accuracy: 1)
+
+        // Local mouse moves do not synthesize window-server tracking events.
+        func track(_ type: NSEvent.EventType, x: CGFloat) throws {
+            let event = try XCTUnwrap(NSEvent.enterExitEvent(
+                with: type, location: CGPoint(x: x, y: frame.midY), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, trackingNumber: 0, userData: nil
+            ))
+            if type == .mouseEntered { tracker.mouseEntered(with: event) }
+            else { tracker.mouseExited(with: event) }
+            host.layoutSubtreeIfNeeded()
+        }
+        func send(_ type: NSEvent.EventType, x: CGFloat) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: type, location: CGPoint(x: x, y: frame.midY), modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: 0
+            ))
+            window.sendEvent(event)
+            host.layoutSubtreeIfNeeded()
+        }
+        func click(_ x: CGFloat) throws {
+            try send(.leftMouseDown, x: x)
+            try send(.leftMouseUp, x: x)
+        }
+
+        let textWidth = ("32d" as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 10, weight: .medium)
+        ]).width
+        let pencilX = frame.minX + QuotaCardLayout.remainingColumnOffset + textWidth
+            + QuotaCardLayout.editIconSpacing + QuotaCardLayout.editIconSize / 2
+        try click(pencilX)
+        XCTAssertEqual(edits, 0)
+        try track(.mouseEntered, x: frame.minX + 1)
+        let gapX = pencilX - QuotaCardLayout.editIconSize / 2 - QuotaCardLayout.editIconSpacing / 2
+        for x: CGFloat in [30, 110, 120, gapX, pencilX, pencilX + 6, pencilX] {
+            try send(.mouseMoved, x: x)
+            XCTAssertTrue(tracker.trackingAreas.contains { $0 === area })
+            XCTAssertEqual(tracker.convert(tracker.visibleRect, to: nil), frame)
+        }
+        RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.16))
+        try click(120)
+        try click(gapX)
+        XCTAssertEqual(edits, 0)
+        try click(pencilX)
+        XCTAssertEqual(edits, 1)
+        try click(pencilX + 8)
+        XCTAssertEqual(edits, 2)
+        try track(.mouseExited, x: frame.maxX + 1)
+        try click(pencilX)
+        XCTAssertEqual(edits, 2)
+    }
+
+    @MainActor
+    func testSubscriptionHoverOnlyChangesPixelsBesideRemainingText() throws {
+        func render(_ text: String, hovered: Bool, direction: LayoutDirection) throws -> NSBitmapImageRep {
+            let presentation = subscriptionTip(text)
+            let tip = QuotaDetailsTip(
+                presentation: presentation, editDate: {}, subscriptionHovered: hovered
+            )
+            .environmentObject(ThemeManager.shared)
+            .environment(\.layoutDirection, direction)
+            let host = NSHostingView(rootView: tip)
             host.frame = NSRect(origin: .zero, size: host.fittingSize)
             host.layoutSubtreeIfNeeded()
             let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
@@ -763,25 +866,36 @@ final class QuotaFeatureTests: XCTestCase {
             return image
         }
 
-        for text in ["5d", "32d", "Today", "Expired 12345d"] {
-            let idle = try render(text, hovered: false)
-            let hovered = try render(text, hovered: true)
-            guard idle.pixelsWide == hovered.pixelsWide, idle.pixelsHigh == hovered.pixelsHigh else {
-                return XCTFail("Hover resized the row for \(text)")
-            }
-            let scale = CGFloat(idle.pixelsWide) / QuotaCardLayout.detailsTipContentWidth
-            let width = (text as NSString).size(withAttributes: [
-                .font: NSFont.systemFont(ofSize: 10, weight: .medium)
-            ]).width
-            let start = QuotaCardLayout.remainingColumnOffset + width + QuotaCardLayout.editIconSpacing
-            let pencil = Int(floor(start * scale))..<Int(ceil((start + QuotaCardLayout.editIconSize) * scale))
-            let changedColumns = (0..<idle.pixelsWide).filter { x in
-                (0..<idle.pixelsHigh).contains { y in
-                    idle.colorAt(x: x, y: y) != hovered.colorAt(x: x, y: y)
+        for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+            for text in ["5d", "32d", "Today", "Expired 12345d"] {
+                let idle = try render(text, hovered: false, direction: direction)
+                let hovered = try render(text, hovered: true, direction: direction)
+                guard idle.pixelsWide == hovered.pixelsWide, idle.pixelsHigh == hovered.pixelsHigh else {
+                    return XCTFail("Hover resized the row for \(text)")
                 }
+                let scale = CGFloat(idle.pixelsWide) / QuotaCardLayout.detailsTipWidth
+                let textSize = (text as NSString).size(withAttributes: [
+                    .font: NSFont.systemFont(ofSize: 10, weight: .medium)
+                ])
+                let leading = QuotaCardLayout.detailsTipHorizontalPadding + QuotaCardLayout.remainingColumnOffset
+                    + textSize.width + QuotaCardLayout.editIconSpacing
+                let start = direction == .leftToRight ? leading
+                    : QuotaCardLayout.detailsTipWidth - leading - QuotaCardLayout.editIconSize
+                let pencil = Int(floor(start * scale))..<Int(ceil((start + QuotaCardLayout.editIconSize) * scale))
+                let rowCenter = idle.size.height - 9 - ceil(textSize.height) / 2
+                let top = rowCenter - QuotaCardLayout.editIconSize / 2
+                let rows = Int(floor(top * scale))..<Int(ceil((top + QuotaCardLayout.editIconSize) * scale))
+                var changed = false
+                for y in 0..<idle.pixelsHigh {
+                    for x in 0..<idle.pixelsWide where idle.colorAt(x: x, y: y) != hovered.colorAt(x: x, y: y) {
+                        changed = true
+                        guard pencil.contains(x), rows.contains(y) else {
+                            return XCTFail("Unexpected change for \(text) at (\(x), \(y)), expected \(pencil) × \(rows)")
+                        }
+                    }
+                }
+                XCTAssertTrue(changed, "Missing hover pencil for \(text)")
             }
-            XCTAssertFalse(changedColumns.isEmpty, "Missing hover pencil for \(text)")
-            XCTAssertTrue(changedColumns.allSatisfy(pencil.contains), "Unexpected changes for \(text): \(changedColumns)")
         }
     }
 
