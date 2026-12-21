@@ -8,11 +8,11 @@ macOS menu bar app that displays usage statistics for Claude Code, Codex, and Cu
 
 - Swift 5.10 / SwiftUI + AppKit / macOS 14+
 - SQLite via GRDB (Swift Package Manager)
-- Build: `swift build`
+- Build: `swift build -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$(xcrun --sdk macosx --show-sdk-path)"`
 - Test: `swift test`
-- Release build: `swift build -c release`
-- Release toolchain: GitHub Actions `macos-26` runner + Xcode 26.6 + macOS 26.5 SDK
-- Run locally: `swift run MonitorAgent &`
+- Release build: `swift build -c release -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$(xcrun --sdk macosx --show-sdk-path)"`
+- Release toolchain: GitHub Actions `xcode-27` runner + Xcode 27.3 + macOS 27.3 SDK. Pass the SDK root to Clang at link time. Before packaging, verify the Mach-O reports macOS SDK 27.3 and minimum macOS 14.0 with `xcrun vtool -show-build`.
+- Run locally: `swift run -Xswiftc -Xclang-linker -Xswiftc -isysroot -Xswiftc -Xclang-linker -Xswiftc "$(xcrun --sdk macosx --show-sdk-path)" MonitorAgent &`
 - Stop locally: `pkill -f MonitorAgent`
 
 ## Data Source
@@ -215,7 +215,7 @@ Codex subscription quota reads its local account credentials and requests the ac
 See [RELEASE.md](RELEASE.md) for full workflow. Summary:
 1. Agent: verify → move `[Unreleased]` entries → commit → tag on `develop`
 2. You: push `develop` + tags, create PR, merge `develop` into `main`
-3. GitHub Actions: release only after `main` receives a reachable unreleased tag, check out that exact tag, and build it with the pinned Xcode 26.6 toolchain so native SwiftUI styling matches local development
+3. GitHub Actions: release only after `main` receives a reachable unreleased tag, check out that exact tag, and build it with the pinned Xcode 27.3 toolchain so native SwiftUI styling matches local development
 
 ## Conventions
 

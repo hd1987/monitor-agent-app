@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   check-and-release:
-    runs-on: macos-26
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v4
         with:
@@ -61,27 +61,48 @@ jobs:
         if: steps.tag.outputs.skip == 'false'
         run: git checkout --detach "${{ steps.tag.outputs.tag }}"
 
-      - name: Select Xcode 26.6
+      - name: Select Xcode 27.3
         if: steps.tag.outputs.skip == 'false'
-        run: sudo xcode-select -s /Applications/Xcode_26.6.app/Contents/Developer
+        run: sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
 
       - name: Verify release toolchain
         if: steps.tag.outputs.skip == 'false'
         run: |
           XCODE_VERSION="$(xcodebuild -version | head -1)"
           SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
-          if [ "$XCODE_VERSION" != "Xcode 26.6" ]; then
-            echo "Expected Xcode 26.6, found $XCODE_VERSION."
+          if [ "$XCODE_VERSION" != "Xcode 27.3" ]; then
+            echo "Expected Xcode 27.3, found $XCODE_VERSION."
             exit 1
           fi
-          if [ "$SDK_VERSION" != "26.5" ]; then
-            echo "Expected macOS SDK 26.5, found $SDK_VERSION."
+          if [ "$SDK_VERSION" != "27.3" ]; then
+            echo "Expected macOS SDK 27.3, found $SDK_VERSION."
             exit 1
           fi
 
       - name: Build release binary
         if: steps.tag.outputs.skip == 'false'
-        run: swift build -c release
+        run: |
+          SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+          swift build -c release \
+            -Xswiftc -Xclang-linker -Xswiftc -isysroot \
+            -Xswiftc -Xclang-linker -Xswiftc "$SDK_PATH"
+
+      - name: Verify linked macOS versions
+        if: steps.tag.outputs.skip == 'false'
+        shell: bash
+        run: |
+          xcrun vtool -show-build .build/release/MonitorAgent | awk '
+            { print }
+            $1 == "platform" { platforms++; if ($2 != "MACOS") invalid = 1 }
+            $1 == "minos"    { targets++; if ($2 != "14.0") invalid = 1 }
+            $1 == "sdk"      { sdks++; if ($2 != "27.3") invalid = 1 }
+            END {
+              if (invalid || !platforms || targets != platforms || sdks != platforms) {
+                print "Expected macOS 14.0 minimum and SDK 27.3 in every architecture."
+                exit 1
+              }
+            }
+          '
 
       - name: Create .app bundle
         if: steps.tag.outputs.skip == 'false'
