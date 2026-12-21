@@ -69,8 +69,8 @@ struct PopoverView: View {
                         .onTapGesture { panel.quotaTip = QuotaTipOwnership() }
                         .accessibilityHidden(true)
                     QuotaDateEditor(
-                        provider: provider, date: date, settings: store.quotaSettings,
-                        tip: $panel.quotaTip, displayedMonth: date
+                        provider: provider, settings: store.quotaSettings,
+                        tip: $panel.quotaTip, draft: QuotaDateDraft(date)
                     )
                     .fixedSize()
                     .onGeometryChange(for: CGRect.self) { geometry in

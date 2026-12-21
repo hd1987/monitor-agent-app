@@ -72,29 +72,42 @@ struct ExpirationDraft {
     }
 }
 
-struct ExpirationChange: Equatable {
-    let provider: QuotaProviderID
-    let previous: Date
-    let updated: Date
+struct QuotaDateDraft {
+    let original: Date
+    private let calendar: Calendar
+    private(set) var selected: Date
+    var displayedMonth: Date
 
-    static func nextMonth(after date: Date, calendar: Calendar = .current) -> Date? {
-        calendar.date(byAdding: .month, value: 1, to: calendar.startOfDay(for: date))
-            .map { calendar.startOfDay(for: $0) }
+    init(_ date: Date, calendar: Calendar = .current) {
+        original = date
+        self.calendar = calendar
+        selected = calendar.startOfDay(for: date)
+        displayedMonth = selected
     }
-}
 
-extension QuotaSettings {
-    @discardableResult
-    func replaceExpiration(
-        for provider: QuotaProviderID, expected: Date, with updated: Date
-    ) -> ExpirationChange? {
-        guard expirationDate(for: provider) == expected else { return nil }
-        guard updated != expected else { return nil }
-        switch provider {
-        case .claude: claudeExpirationDate = updated
-        case .codex: codexExpirationDate = updated
-        case .cursor: return nil
+    var isChanged: Bool {
+        !calendar.isDate(original, inSameDayAs: selected)
+    }
+
+    mutating func select(_ day: Date) {
+        selected = calendar.startOfDay(for: day)
+        displayedMonth = selected
+    }
+
+    mutating func advanceMonth() {
+        if let next = calendar.date(byAdding: .month, value: 1, to: selected) {
+            select(next)
         }
-        return ExpirationChange(provider: provider, previous: expected, updated: updated)
+    }
+
+    @discardableResult
+    func save(for provider: QuotaProviderID, in settings: QuotaSettings) -> Bool {
+        guard isChanged, settings.expirationDate(for: provider) == original else { return false }
+        switch provider {
+        case .claude: settings.claudeExpirationDate = selected
+        case .codex: settings.codexExpirationDate = selected
+        case .cursor: return false
+        }
+        return true
     }
 }

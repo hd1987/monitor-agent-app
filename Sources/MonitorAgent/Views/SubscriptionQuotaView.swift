@@ -21,8 +21,7 @@ struct SubscriptionQuotaView: View {
                                 refreshPhase: store.quotaRefreshPhase(for: provider),
                                 expirationDate: settings.expirationDate(for: provider),
                                 presentationDate: cardState.presentedAt,
-                                tipOwnership: $tipOwnership,
-                                settings: settings
+                                tipOwnership: $tipOwnership
                             )
                         }
                     }
@@ -50,7 +49,6 @@ struct SubscriptionQuotaCard: View {
     let expirationDate: Date?
     let presentationDate: Date
     @Binding var tipOwnership: QuotaTipOwnership
-    var settings: QuotaSettings = .shared
 
     var body: some View {
         let presentation = QuotaDetailsPresentation.make(
@@ -92,6 +90,11 @@ struct SubscriptionQuotaCard: View {
                 tipOwnership.validate(expirationDate)
             }
         }
+        .onChange(of: tipOwnership.editingDate) { _, date in
+            if date == nil, !tipHoverState.isPresented, tipOwnership.owns(tipOwner) {
+                tipOwnership.release(tipOwner)
+            }
+        }
         .onChange(of: tipOwnership.owner) { _, owner in
             withAnimation(MainPanelMotion.presentation(reduceMotion: reduceMotion)) {
                 if owner != tipOwner {
@@ -116,18 +119,15 @@ struct SubscriptionQuotaCard: View {
             }
         }
         .overlay(alignment: .bottomLeading) {
-            if tipOwnership.owns(tipOwner),
-               tipHoverState.isPresented,
-               presentation.hasContent {
+            if tipOwnership.showsTip(for: tipOwner, hover: tipHoverState), presentation.hasContent {
                 QuotaHoverTip(
                     width: QuotaCardLayout.detailsTipWidth,
                     onHoverChanged: tipSurfaceHoverChanged
                 ) {
                     QuotaDetailsTip(
                         presentation: presentation,
-                        footer: expirationDate.map { date in
-                            ExpirationActions(provider: provider, date: date, settings: settings, tip: $tipOwnership)
-                        }
+                        editDate: openDateEditor,
+                        saveRevision: tipOwnership.saveRevision
                     )
                 }
                 .opacity(tipOwnership.editingDate == nil ? 1 : 0)
@@ -152,6 +152,11 @@ struct SubscriptionQuotaCard: View {
 
     private var tipOwner: QuotaTipOwner {
         QuotaTipOwner(provider: provider)
+    }
+
+    private func openDateEditor() {
+        if !tipHoverState.isPresented { tipAnchorX = cardWidth / 2 }
+        tipOwnership.beginEditing(tipOwner, date: expirationDate)
     }
 
     private func tipSurfaceHoverChanged(_ hovering: Bool) {
@@ -205,6 +210,11 @@ struct SubscriptionQuotaCard: View {
         .help(quotaStateHelp)
         .accessibilityElement(children: .combine)
         .accessibilityValue(quotaStateHelp)
+        .accessibilityActions {
+            if expirationDate != nil, provider != .cursor {
+                Button("Edit Date", action: openDateEditor)
+            }
+        }
     }
 
     private var quotaStateDotStatus: QuotaStatus? {
@@ -355,16 +365,34 @@ struct QuotaTipOwnership: Equatable {
     var editingDate: Date?
     // Keep a path back to the shorter details tip after picking a date near the top.
     var editorFrame: CGRect?
-    var change: ExpirationChange?
+    private(set) var saveRevision = 0
+
+    func showsTip(for owner: QuotaTipOwner, hover: QuotaTipHoverState) -> Bool {
+        owns(owner) && (hover.isPresented || editingDate != nil)
+    }
+
+    mutating func beginEditing(_ owner: QuotaTipOwner, date: Date?) {
+        guard let date, owner.provider != .cursor, editingDate == nil else { return }
+        claim(owner)
+        editingDate = date
+    }
+
+    mutating func save(_ draft: QuotaDateDraft, for provider: QuotaProviderID, in settings: QuotaSettings) {
+        guard owner?.provider == provider, editingDate == draft.original, draft.isChanged else { return }
+        guard draft.save(for: provider, in: settings) else {
+            self = Self()
+            return
+        }
+        saveRevision += 1
+        editingDate = nil
+    }
 
     mutating func validate(_ date: Date?) {
-        if change?.updated != date { change = nil }
         if let editingDate, editingDate != date { self = Self() }
     }
 
     mutating func claim(_ owner: QuotaTipOwner) {
         guard editingDate == nil, self.owner != owner else { return }
-        change = nil
         editorFrame = nil
         self.owner = owner
     }
@@ -800,7 +828,8 @@ enum QuotaResetCountdown {
 struct QuotaDetailsTip: View {
     @EnvironmentObject private var theme: ThemeManager
     let presentation: QuotaDetailsPresentation
-    var footer: ExpirationActions? = nil
+    var editDate: (() -> Void)? = nil
+    var saveRevision = 0
 
     var body: some View {
         Grid(
@@ -816,10 +845,6 @@ struct QuotaDetailsTip: View {
             ForEach(Array(presentation.sections.enumerated()), id: \.offset) { index, section in
                 if index > 0 { sectionDivider }
                 sectionRows(section)
-            }
-            if let footer {
-                sectionDivider
-                footer.gridCellColumns(3)
             }
         }
         .foregroundStyle(theme.tooltipForeground)
@@ -875,7 +900,9 @@ struct QuotaDetailsTip: View {
             status: subscription.status,
             primaryText: SubscriptionExpirationCopy.subscriptionTitle,
             secondaryText: subscription.distanceText,
-            tertiaryText: subscription.expirationText
+            tertiaryText: subscription.expirationText,
+            editDate: editDate,
+            saveRevision: saveRevision
         )
     }
 
@@ -954,28 +981,24 @@ private struct QuotaDetailRow: View {
     let secondaryText: String
     let tertiaryText: String
     var accessibilityPrimaryText: String? = nil
+    var editDate: (() -> Void)? = nil
+    var saveRevision = 0
+    @State private var rowHovered = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        GridRow {
-            HStack(spacing: 8) {
-                QuotaStatusDot(
-                    status: status,
-                    diameter: 6,
-                    unknownColor: theme.tooltipForeground.opacity(0.72)
-                )
-                QuotaDetailValueText(text: primaryText, role: .item)
+        Group {
+            if editDate != nil {
+                // One hover target spans all three cells, including the gaps between them.
+                HStack(spacing: QuotaCardLayout.detailsTipColumnSpacing) {
+                    columns
+                }
+                .contentShape(Rectangle())
+                .onHover { rowHovered = $0 }
+                .gridCellColumns(3)
+            } else {
+                GridRow { columns }
             }
-            .frame(
-                width: QuotaCardLayout.detailsTipPrimaryColumnWidth,
-                alignment: .leading
-            )
-            QuotaDetailValueText(text: secondaryText, role: .remaining)
-                .frame(
-                    width: QuotaCardLayout.detailsTipSecondaryColumnWidth,
-                    alignment: .leading
-                )
-            QuotaDetailValueText(text: tertiaryText, role: .date)
-                .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .lineLimit(1)
         .accessibilityElement(children: .ignore)
@@ -983,6 +1006,56 @@ private struct QuotaDetailRow: View {
             .filter { !$0.isEmpty }
             .joined(separator: ", "))
         .accessibilityValue("\(status.accessibilityLabel) status")
+        .accessibilityActions {
+            if let editDate { Button("Edit Date", action: editDate) }
+        }
+    }
+
+    @ViewBuilder
+    private var columns: some View {
+        HStack(spacing: 8) {
+            QuotaStatusDot(
+                status: status,
+                diameter: 6,
+                unknownColor: theme.tooltipForeground.opacity(0.72)
+            )
+            QuotaDetailValueText(text: primaryText, role: .item)
+        }
+        .frame(width: QuotaCardLayout.detailsTipPrimaryColumnWidth, alignment: .leading)
+
+        HStack(spacing: QuotaCardLayout.editIconSpacing) {
+            QuotaDetailValueText(text: secondaryText, role: .remaining)
+                .minimumScaleFactor(QuotaCardLayout.remainingMinimumScale)
+            if let editDate {
+                Button(action: editDate) {
+                    Image(systemName: "pencil")
+                        .font(.system(size: 11, weight: .medium))
+                        .frame(width: QuotaCardLayout.editIconSize, height: QuotaCardLayout.editIconSize)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(QuotaEditButtonStyle())
+                .help("Edit Date")
+                .opacity(rowHovered ? 1 : 0)
+                .allowsHitTesting(rowHovered)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: rowHovered)
+            }
+        }
+        .frame(width: QuotaCardLayout.detailsTipSecondaryColumnWidth, alignment: .leading)
+
+        QuotaDetailValueText(text: tertiaryText, role: .date)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .background {
+                if editDate != nil, !reduceMotion {
+                    RoundedRectangle(cornerRadius: 4)
+                        .fill(theme.tooltipForeground)
+                        .keyframeAnimator(initialValue: 0.0, trigger: saveRevision) { view, opacity in
+                            view.opacity(opacity)
+                        } keyframes: { _ in
+                            LinearKeyframe(0.18, duration: 0.08)
+                            LinearKeyframe(0.0, duration: 0.52)
+                        }
+                }
+            }
     }
 }
 
@@ -1265,6 +1338,10 @@ enum QuotaCardLayout {
     static let detailsTipHorizontalPadding: CGFloat = 10
     static let detailsTipPrimaryColumnWidth: CGFloat = 96
     static let detailsTipSecondaryColumnWidth: CGFloat = 112
+    static let editIconSize: CGFloat = 20
+    static let editIconSpacing: CGFloat = 4
+    static let remainingMinimumScale: CGFloat = 0.8
+    static let editableRemainingWidth = detailsTipSecondaryColumnWidth - editIconSpacing - editIconSize
     static let detailsTipColumnSpacing: CGFloat = 8
     static let detailsTipSectionSpacing: CGFloat = 10
     static let detailsTipItemSpacing: CGFloat = 8
@@ -1278,57 +1355,12 @@ struct QuotaEditorAnchor: PreferenceKey {
     }
 }
 
-struct ExpirationActions: View {
-    let provider: QuotaProviderID
-    let date: Date
-    let settings: QuotaSettings
-    @Binding var tip: QuotaTipOwnership
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if let change = tip.change, change.provider == provider, change.updated == date {
-                Button("Undo") {
-                    settings.replaceExpiration(for: provider, expected: change.updated, with: change.previous)
-                    tip.change = nil
-                }
-                Spacer()
-                Label("Date updated", systemImage: "checkmark")
-            } else {
-                Button("Edit Date…") { tip.editingDate = date }
-                Spacer()
-                let calendar = Calendar.current
-                if let next = ExpirationChange.nextMonth(after: date, calendar: calendar) {
-                    Button("+1 Month → \(Self.preview(next, from: date, calendar: calendar))") {
-                        tip.change = settings.replaceExpiration(for: provider, expected: date, with: next)
-                    }
-                    .accessibilityHint("Updates the local subscription date only")
-                }
-            }
-        }
-        .font(.system(size: 11, weight: .medium))
-        .buttonStyle(QuotaDateButtonStyle())
-        .lineLimit(1)
-    }
-
-    static func preview(_ next: Date, from date: Date, calendar: Calendar) -> String {
-        let style = Date.FormatStyle(
-            locale: Locale(identifier: "en_US"),
-            calendar: calendar,
-            timeZone: calendar.timeZone
-        ).month(.abbreviated).day()
-        let sameYear = calendar.isDate(date, equalTo: next, toGranularity: .year)
-        return next.formatted(sameYear ? style : style.year())
-    }
-}
-
-private struct QuotaDateButtonStyle: ButtonStyle {
+private struct QuotaEditButtonStyle: ButtonStyle {
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .contentShape(Rectangle())
+            .opacity(hovering ? 1 : 0.7)
             .background(.white.opacity(configuration.isPressed ? 0.22 : hovering ? 0.12 : 0),
                         in: RoundedRectangle(cornerRadius: 5))
             .onHover { hovering = $0 }
@@ -1337,44 +1369,46 @@ private struct QuotaDateButtonStyle: ButtonStyle {
 
 struct QuotaDateEditor: View {
     let provider: QuotaProviderID
-    let date: Date
     let settings: QuotaSettings
     @Binding var tip: QuotaTipOwnership
-    @State var displayedMonth: Date
+    @State var draft: QuotaDateDraft
 
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Button { tip.editingDate = nil } label: {
-                    Label("Back", systemImage: "chevron.left")
-                }
-                .onKeyPress(.return) {
-                    tip.editingDate = nil
-                    return .handled
-                }
-                Spacer()
                 Text(QuotaSettingsCopy.expirationPickerTitle)
+                    .fontWeight(.semibold)
+                Spacer()
+                Text(SubscriptionExpiration.dateText(draft.selected))
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Selected date, \(SubscriptionExpiration.dateText(draft.selected))")
             }
+            .frame(minHeight: 22)
             MonthCalendarView(
-                displayedMonth: $displayedMonth,
+                displayedMonth: $draft.displayedMonth,
                 weekdayForeground: .secondary,
                 appearance: { day in
-                    if Calendar.current.isDate(day, inSameDayAs: date) { return .selected }
+                    if Calendar.current.isDate(day, inSameDayAs: draft.selected) { return .selected }
                     return Calendar.current.isDateInToday(day) ? .today : .standard
                 },
-                onSelect: select,
+                onSelect: { draft.select($0) },
                 handlesReturn: true
             )
             Divider()
-            Button(QuotaSettingsCopy.today) { select(Date()) }
-                .onKeyPress(.return) {
-                    select(Date())
-                    return .handled
-                }
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            HStack(spacing: 8) {
+                action(QuotaSettingsCopy.today) { draft.select(Date()) }
+                action("+1 Month") { draft.advanceMonth() }
+                Spacer(minLength: 8)
+                action("Cancel") { tip.editingDate = nil }
+                action("Save", perform: save)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!draft.isChanged)
+            }
+            .controlSize(.small)
+            .buttonStyle(.borderless)
+            .frame(minHeight: 22)
         }
         .font(.system(size: 11, weight: .medium))
-        .buttonStyle(QuotaDateButtonStyle())
         .focusSection()
         .padding(10)
         .frame(width: QuotaCardLayout.detailsTipWidth)
@@ -1382,8 +1416,15 @@ struct QuotaDateEditor: View {
         .environment(\.colorScheme, .dark)
     }
 
-    private func select(_ day: Date) {
-        tip.change = settings.replaceExpiration(for: provider, expected: date, with: Calendar.current.startOfDay(for: day))
-        tip.editingDate = nil
+    private func action(_ title: String, perform: @escaping () -> Void) -> some View {
+        Button(title, action: perform)
+            .onKeyPress(.return, phases: .down) { _ in
+                perform()
+                return .handled
+            }
+    }
+
+    private func save() {
+        tip.save(draft, for: provider, in: settings)
     }
 }

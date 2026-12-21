@@ -17,34 +17,42 @@ final class QuotaFeatureTests: XCTestCase {
             (date(2028, 1, 31), date(2028, 2, 29)),
             (date(2028, 3, 31), date(2028, 4, 30))
         ] {
-            XCTAssertEqual(ExpirationChange.nextMonth(after: source, calendar: calendar), target)
+            var draft = QuotaDateDraft(source, calendar: calendar)
+            draft.advanceMonth()
+            XCTAssertEqual(draft.selected, target)
+            XCTAssertEqual(draft.displayedMonth, target)
         }
-        let december = try date(2026, 12, 22)
-        let january = try date(2027, 1, 22)
-        XCTAssertEqual(ExpirationActions.preview(january, from: december, calendar: calendar), "Jan 22, 2027")
-        XCTAssertEqual(ExpirationActions.preview(try date(2027, 2, 22), from: january, calendar: calendar), "Feb 22")
+        var draft = QuotaDateDraft(try date(2026, 12, 31), calendar: calendar)
+        draft.advanceMonth()
+        draft.advanceMonth()
+        draft.advanceMonth()
+        XCTAssertEqual(draft.selected, try date(2027, 3, 28))
     }
 
     @MainActor
-    func testSubscriptionActionsAndEditorFitTheQuotaTip() throws {
+    func testSubscriptionEditorFitsTheQuotaTip() throws {
         let date = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 31)))
-        let next = try XCTUnwrap(ExpirationChange.nextMonth(after: date))
         var tip = QuotaTipOwnership()
         tip.claim(QuotaTipOwner(provider: .codex))
-        let actions = ExpirationActions(provider: .codex, date: date, settings: .shared, tip: .constant(tip))
-        let actionSize = NSHostingView(rootView: actions.fixedSize()).fittingSize
-        tip.change = ExpirationChange(provider: .codex, previous: date, updated: next)
-        let undo = ExpirationActions(provider: .codex, date: next, settings: .shared, tip: .constant(tip))
-        let undoSize = NSHostingView(rootView: undo.fixedSize()).fittingSize
-        XCTAssertLessThanOrEqual(actionSize.width, QuotaCardLayout.detailsTipWidth - 20)
-        XCTAssertEqual(actionSize.height, undoSize.height, accuracy: 0.5)
         tip.editingDate = date
-        let editor = NSHostingView(rootView: QuotaDateEditor(
-            provider: .codex, date: date, settings: .shared, tip: .constant(tip), displayedMonth: date
-        ).fixedSize().environmentObject(ThemeManager.shared))
-        XCTAssertEqual(editor.fittingSize.width, QuotaCardLayout.detailsTipWidth, accuracy: 0.5)
-        XCTAssertGreaterThan(editor.fittingSize.height, MonthCalendarLayout.dayHeight * 6)
-        XCTAssertLessThan(editor.fittingSize.height, 360)
+        var draft = QuotaDateDraft(date)
+        for state in ["initial", "changed"] {
+            let editor = NSHostingView(rootView: QuotaDateEditor(
+                provider: .codex, settings: .shared, tip: .constant(tip), draft: draft
+            ).fixedSize().environmentObject(ThemeManager.shared))
+            XCTAssertEqual(editor.fittingSize.width, QuotaCardLayout.detailsTipWidth, accuracy: 0.5)
+            XCTAssertGreaterThan(editor.fittingSize.height, MonthCalendarLayout.dayHeight * 6)
+            XCTAssertLessThan(editor.fittingSize.height, 360)
+            if let path = ProcessInfo.processInfo.environment["QUOTA_EDITOR_RENDER_PATH"] {
+                editor.frame = NSRect(origin: .zero, size: editor.fittingSize)
+                editor.layoutSubtreeIfNeeded()
+                let image = try XCTUnwrap(editor.bitmapImageRepForCachingDisplay(in: editor.bounds))
+                editor.cacheDisplay(in: editor.bounds, to: image)
+                let png = try XCTUnwrap(image.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: "\(path)-\(state).png"))
+            }
+            draft.advanceMonth()
+        }
     }
 
     func testExpirationDraftFollowsSavedChangesUnlessEdited() {
@@ -65,7 +73,7 @@ final class QuotaFeatureTests: XCTestCase {
 
     func testDraftKeepsAnExplicitDateWhileThePanelAdvancesTheSameSubscription() throws {
         let original = Calendar.current.startOfDay(for: Date())
-        let advanced = try XCTUnwrap(ExpirationChange.nextMonth(after: original))
+        let advanced = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: original))
         let chosen = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 1, to: advanced))
         var draft = ExpirationDraft()
         draft.reset(original)
@@ -79,26 +87,89 @@ final class QuotaFeatureTests: XCTestCase {
         XCTAssertEqual(draft.date, original)
     }
 
-    func testLocalDateChangePersistsAndRejectsStaleUndo() throws {
+    func testCalendarSelectionAndNavigationWriteOnlyOnSave() throws {
         let suite = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = QuotaSettings(defaults: defaults)
-        let old = Calendar.current.startOfDay(for: Date()).addingTimeInterval(8 * 3600)
-        let new = try XCTUnwrap(ExpirationChange.nextMonth(after: old))
-        let external = try XCTUnwrap(ExpirationChange.nextMonth(after: new))
-        settings.codexExpirationDate = old
-        settings.claudeExpirationDate = old
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let saved = try XCTUnwrap(calendar.date(byAdding: .month, value: -2, to: today))
+            .addingTimeInterval(8 * 3600)
+        let next = try XCTUnwrap(calendar.date(byAdding: .month, value: 1, to: today))
+        settings.codexExpirationDate = saved
+        settings.claudeExpirationDate = saved
         for provider in [QuotaProviderID.codex, .claude] {
-            let change = try XCTUnwrap(settings.replaceExpiration(for: provider, expected: old, with: new))
-            XCTAssertEqual(QuotaSettings(defaults: defaults).expirationDate(for: provider), new)
-            settings.replaceExpiration(for: provider, expected: change.updated, with: change.previous)
-            XCTAssertEqual(QuotaSettings(defaults: defaults).expirationDate(for: provider), old)
-            settings.replaceExpiration(for: provider, expected: old, with: external)
-            XCTAssertNil(settings.replaceExpiration(for: provider, expected: new, with: old))
-            XCTAssertEqual(settings.expirationDate(for: provider), external)
+            var draft = QuotaDateDraft(saved)
+            draft.displayedMonth = next
+            XCTAssertFalse(draft.isChanged)
+            XCTAssertFalse(draft.save(for: provider, in: settings))
+            draft.select(Date())
+            XCTAssertEqual(draft.selected, today)
+            XCTAssertEqual(draft.displayedMonth, today)
+            draft.advanceMonth()
+            XCTAssertEqual(draft.selected, next)
+            XCTAssertTrue(draft.isChanged)
+            XCTAssertEqual(QuotaSettings(defaults: defaults).expirationDate(for: provider), saved)
+            draft.select(saved)
+            XCTAssertFalse(draft.isChanged)
+            draft.select(next)
+            XCTAssertTrue(draft.save(for: provider, in: settings))
+            XCTAssertEqual(QuotaSettings(defaults: defaults).expirationDate(for: provider), next)
+            draft.select(today)
+            XCTAssertFalse(draft.save(for: provider, in: settings))
+            XCTAssertFalse(draft.save(for: .cursor, in: settings))
+            XCTAssertEqual(settings.expirationDate(for: provider), next)
         }
-        XCTAssertNil(settings.replaceExpiration(for: .cursor, expected: old, with: new))
+    }
+
+    func testCardCanOpenDateEditorWithoutHoverAndReleaseOnDismissal() {
+        let idle = QuotaTipHoverState()
+        var tip = QuotaTipOwnership()
+        let date = Date()
+        let codex = QuotaTipOwner(provider: .codex)
+        let claude = QuotaTipOwner(provider: .claude)
+        tip.beginEditing(QuotaTipOwner(provider: .cursor), date: date)
+        tip.beginEditing(codex, date: nil)
+        XCTAssertNil(tip.owner)
+        tip.claim(claude)
+        tip.beginEditing(codex, date: date)
+        XCTAssertEqual(tip.editingDate, date)
+        XCTAssertTrue(tip.showsTip(for: codex, hover: idle))
+        tip.beginEditing(claude, date: date)
+        XCTAssertFalse(tip.showsTip(for: claude, hover: idle))
+        tip.editingDate = nil
+        XCTAssertFalse(tip.showsTip(for: codex, hover: idle))
+        tip.release(codex)
+        XCTAssertEqual(tip, QuotaTipOwnership())
+    }
+
+    func testOnlySuccessfulEditorSavesTriggerDateFeedback() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = QuotaSettings(defaults: defaults)
+        let owner = QuotaTipOwner(provider: .claude)
+        let original = Calendar.current.startOfDay(for: Date())
+        settings.claudeExpirationDate = original
+        var tip = QuotaTipOwnership()
+        tip.beginEditing(owner, date: original)
+        var draft = QuotaDateDraft(original)
+        tip.save(draft, for: .claude, in: settings)
+        XCTAssertEqual(tip.saveRevision, 0)
+        draft.advanceMonth()
+        tip.save(draft, for: .claude, in: settings)
+        XCTAssertEqual(tip.saveRevision, 1)
+        XCTAssertEqual(settings.claudeExpirationDate, draft.selected)
+        XCTAssertNil(tip.editingDate)
+        settings.claudeExpirationDate = original
+        tip.validate(original)
+        XCTAssertEqual(tip.saveRevision, 1)
+        tip.beginEditing(owner, date: original)
+        settings.claudeExpirationDate = nil
+        tip.save(draft, for: .claude, in: settings)
+        XCTAssertNil(tip.owner)
+        XCTAssertNil(settings.claudeExpirationDate)
     }
 
     func testSubscriptionEditorLocksOwnershipAndInvalidatesStaleActions() throws {
@@ -117,12 +188,12 @@ final class QuotaFeatureTests: XCTestCase {
         tip.validate(nil)
         XCTAssertEqual(tip, QuotaTipOwnership())
         tip.claim(owner)
-        let updated = try XCTUnwrap(ExpirationChange.nextMonth(after: date))
-        tip.change = ExpirationChange(provider: .codex, previous: date, updated: updated)
-        tip.validate(updated)
-        XCTAssertNotNil(tip.change)
+        let updated = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: date))
+        tip.editingDate = date
         tip.validate(date)
-        XCTAssertNil(tip.change)
+        XCTAssertTrue(tip.owns(owner))
+        tip.validate(updated)
+        XCTAssertEqual(tip, QuotaTipOwnership())
     }
 
     func testQuotaProviderIconsUseSuppliedSVGAssets() throws {
@@ -249,12 +320,11 @@ final class QuotaFeatureTests: XCTestCase {
         XCTAssertFalse(state.isPresented)
     }
 
-    func testCalendarReturnKeepsUndoUntilLeavingTheDetailsTip() throws {
+    func testCalendarCancelReturnsToDetailsUntilLeavingTheTip() {
         var tip = QuotaTipOwnership()
         var hover = QuotaTipHoverState()
         let owner = QuotaTipOwner(provider: .codex)
         let date = Calendar.current.startOfDay(for: Date())
-        let next = try XCTUnwrap(ExpirationChange.nextMonth(after: date))
         tip.claim(owner)
         hover.triggerHoverChanged(true)
         hover.triggerHoverChanged(false)
@@ -263,18 +333,17 @@ final class QuotaFeatureTests: XCTestCase {
         hover.surfaceHoverChanged(false)
         tip.release(owner)
         XCTAssertTrue(tip.owns(owner))
-        tip.change = ExpirationChange(provider: .codex, previous: date, updated: next)
         tip.editingDate = nil
-        tip.validate(next)
+        tip.validate(date)
         hover.surfaceHoverChanged(true)
         hover.reconcilePresentation()
         XCTAssertTrue(hover.isPresented)
-        XCTAssertNotNil(tip.change)
+        XCTAssertTrue(tip.owns(owner))
         hover.surfaceHoverChanged(false)
         hover.reconcilePresentation()
         XCTAssertFalse(hover.isPresented)
         tip.release(owner)
-        XCTAssertNil(tip.change)
+        XCTAssertNil(tip.editingDate)
         XCTAssertNil(tip.owner)
     }
 
@@ -572,7 +641,7 @@ final class QuotaFeatureTests: XCTestCase {
             )
         )
         let hostingView = NSHostingView(
-            rootView: QuotaDetailsTip(presentation: presentation)
+            rootView: QuotaDetailsTip(presentation: presentation, editDate: {})
                 .environmentObject(ThemeManager.shared)
         )
         hostingView.layoutSubtreeIfNeeded()
@@ -613,12 +682,13 @@ final class QuotaFeatureTests: XCTestCase {
                 ),
                 refreshFailure: nil
             )
-            return NSHostingView(rootView: QuotaDetailsTip(presentation: presentation)
+            return NSHostingView(rootView: QuotaDetailsTip(presentation: presentation, editDate: {})
                 .environmentObject(ThemeManager.shared))
         }
         let compact = host("Today")
         compact.layoutSubtreeIfNeeded()
-        for text in ["Expired 23d", "Expired 12345d", "Expiration unavailable"] {
+        XCTAssertEqual(QuotaCardLayout.editableRemainingWidth, 88)
+        for text in ["Today", "Expired 23d", "Expired 12345d", "Expiration unavailable"] {
             let expanded = host(text)
             expanded.layoutSubtreeIfNeeded()
             XCTAssertEqual(expanded.fittingSize.width, QuotaCardLayout.detailsTipWidth, accuracy: 0.5)
@@ -626,7 +696,11 @@ final class QuotaFeatureTests: XCTestCase {
             let textWidth = (text as NSString).size(withAttributes: [
                 .font: NSFont.systemFont(ofSize: 10, weight: .medium)
             ]).width
-            XCTAssertLessThanOrEqual(textWidth, QuotaCardLayout.detailsTipSecondaryColumnWidth, text)
+            XCTAssertLessThanOrEqual(
+                textWidth * QuotaCardLayout.remainingMinimumScale,
+                QuotaCardLayout.editableRemainingWidth,
+                text
+            )
         }
     }
 

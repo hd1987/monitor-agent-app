@@ -135,7 +135,7 @@ struct MonthCalendarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(pressStyle)
-        .onKeyPress(.return) {
+        .onKeyPress(.return, phases: .down) { _ in
             guard handlesReturn else { return .ignored }
             action()
             return .handled
@@ -163,7 +163,7 @@ struct MonthCalendarView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(pressStyle)
-        .onKeyPress(.return) {
+        .onKeyPress(.return, phases: .down) { _ in
             guard handlesReturn else { return .ignored }
             onSelect(date)
             return .handled
