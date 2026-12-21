@@ -330,24 +330,21 @@ final class UpdateChecker: NSObject, URLSessionDownloadDelegate, NSWindowDelegat
         showInstalling()
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             defer { try? FileManager.default.removeItem(at: zipURL) }
-            let success = Self.extractApp(from: zipURL)
+            let result = AppInstaller.install(
+                zipURL: zipURL,
+                destinationURL: URL(fileURLWithPath: "/Applications/MonitorAgent.app")
+            )
             DispatchQueue.main.async {
                 guard self.operationState == .installing else { return }
                 self.operationState = .idle
-                if success {
+                switch result {
+                case .success:
                     self.configureWindow(state: .updateComplete())
-                } else {
-                    self.configureWindow(state: .failure(title: "Install failed", detail: "Could not extract the update."))
+                case .failure(let failure):
+                    self.configureWindow(state: .failure(title: "Install failed", detail: failure.rawValue))
                 }
             }
         }
-    }
-
-    private static func extractApp(from zipURL: URL) -> Bool {
-        AppInstaller.install(
-            zipURL: zipURL,
-            destinationURL: URL(fileURLWithPath: "/Applications/MonitorAgent.app")
-        )
     }
 
     @objc private func restartApp() {

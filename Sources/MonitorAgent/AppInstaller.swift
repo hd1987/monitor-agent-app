@@ -1,6 +1,14 @@
 import Foundation
 
 enum AppInstaller {
+    enum Failure: String, Error {
+        case staging = "Could not create the update folder in Applications."
+        case extraction = "Could not extract the update."
+        case invalidApp = "The update does not contain a valid MonitorAgent app."
+        case invalidResources = "The update is missing the menu bar icon or it could not be read."
+        case replacement = "Could not replace the installed MonitorAgent app."
+    }
+
     typealias Extractor = (URL, URL) -> Bool
     typealias Replacer = (FileManager, URL, URL, String) throws -> Void
 
@@ -10,7 +18,7 @@ enum AppInstaller {
         fileManager: FileManager = .default,
         extractor: Extractor = extractZip,
         replacer: Replacer = replaceItem
-    ) -> Bool {
+    ) -> Result<Void, Failure> {
         let parentDirectory = destinationURL.deletingLastPathComponent()
         let stagingDirectory = parentDirectory.appendingPathComponent(
             ".MonitorAgent-update-\(UUID().uuidString)",
@@ -20,17 +28,19 @@ enum AppInstaller {
         do {
             try fileManager.createDirectory(at: stagingDirectory, withIntermediateDirectories: false)
         } catch {
-            return false
+            return .failure(.staging)
         }
         defer { try? fileManager.removeItem(at: stagingDirectory) }
 
-        guard extractor(zipURL, stagingDirectory) else { return false }
+        guard extractor(zipURL, stagingDirectory) else { return .failure(.extraction) }
 
         let stagedApp = stagingDirectory.appendingPathComponent(
             destinationURL.lastPathComponent,
             isDirectory: true
         )
-        guard isValidMonitorAgentApp(stagedApp, fileManager: fileManager) else { return false }
+        if let failure = validationFailure(for: stagedApp, fileManager: fileManager) {
+            return .failure(failure)
+        }
 
         do {
             if fileManager.fileExists(atPath: destinationURL.path) {
@@ -38,13 +48,13 @@ enum AppInstaller {
                 let backupURL = parentDirectory.appendingPathComponent(backupName)
                 do {
                     try replacer(fileManager, destinationURL, stagedApp, backupName)
-                    guard isValidMonitorAgentApp(destinationURL, fileManager: fileManager) else {
+                    if let failure = validationFailure(for: destinationURL, fileManager: fileManager) {
                         restoreBackup(
                             backupURL,
                             destinationURL: destinationURL,
                             fileManager: fileManager
                         )
-                        return false
+                        return .failure(failure)
                     }
                 } catch {
                     restoreBackup(
@@ -52,40 +62,44 @@ enum AppInstaller {
                         destinationURL: destinationURL,
                         fileManager: fileManager
                     )
-                    return false
+                    return .failure(.replacement)
                 }
                 try? fileManager.removeItem(at: backupURL)
             } else {
                 try fileManager.moveItem(at: stagedApp, to: destinationURL)
             }
-            return true
+            return .success(())
         } catch {
-            return false
+            return .failure(.replacement)
         }
     }
 
-    private static func isValidMonitorAgentApp(_ appURL: URL, fileManager: FileManager) -> Bool {
+    private static func validationFailure(for appURL: URL, fileManager: FileManager) -> Failure? {
         let contentsDirectory = appURL.appendingPathComponent("Contents", isDirectory: true)
         let infoURL = contentsDirectory.appendingPathComponent("Info.plist")
         let executableURL = contentsDirectory.appendingPathComponent("MacOS/MonitorAgent")
-        let menuBarIconURL = contentsDirectory.appendingPathComponent(
-            "Resources/MonitorAgent_MonitorAgent.bundle/Icons/menubar.svg"
-        )
-
+        var isDirectory: ObjCBool = false
         guard
             let info = NSDictionary(contentsOf: infoURL),
             info["CFBundleIdentifier"] as? String == "com.hd1987.monitor-agent",
             info["CFBundleExecutable"] as? String == "MonitorAgent",
-            info["CFBundlePackageType"] as? String == "APPL"
-        else {
-            return false
-        }
+            info["CFBundlePackageType"] as? String == "APPL",
+            fileManager.fileExists(atPath: executableURL.path, isDirectory: &isDirectory),
+            !isDirectory.boolValue,
+            fileManager.isExecutableFile(atPath: executableURL.path)
+        else { return .invalidApp }
 
-        var isDirectory: ObjCBool = false
-        return fileManager.fileExists(atPath: executableURL.path, isDirectory: &isDirectory)
-            && !isDirectory.boolValue
-            && fileManager.isExecutableFile(atPath: executableURL.path)
-            && fileManager.fileExists(atPath: menuBarIconURL.path)
+        let resources = contentsDirectory.appendingPathComponent("Resources", isDirectory: true)
+        guard
+            let url = AppIconAsset.installedResourceBundleURL(resourceDirectory: resources),
+            let icon = Bundle.url(
+                forResource: "menubar", withExtension: "svg", subdirectory: "Icons", in: url
+            ),
+            fileManager.fileExists(atPath: icon.path, isDirectory: &isDirectory),
+            !isDirectory.boolValue,
+            fileManager.isReadableFile(atPath: icon.path)
+        else { return .invalidResources }
+        return nil
     }
 
     private static func replaceItem(

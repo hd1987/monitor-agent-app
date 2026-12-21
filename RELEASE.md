@@ -37,11 +37,12 @@ Triggered by push to `main`. The workflow (`.github/workflows/release.yml`):
 5. Verifies the selected macOS SDK is 27.3, matching local development builds
 6. Builds the release binary with an explicit Clang SDK root and checks the linked SDK and minimum macOS version before packaging
 7. Packages `MonitorAgent.app` with `Info.plist` values derived from the tag and changelog (`CFBundleShortVersionString`, `CFBundleVersion`, `MonitorAgentGitCommit`, `MonitorAgentReleaseDate`, `LSUIElement=true`)
-8. Copies `AppIcon.icns` and the SwiftPM resource bundle into the app bundle
+8. Copies `AppIcon.icns` and the SwiftPM resource bundle into the app bundle. For nested SwiftPM bundles, link `Icons` to `Contents/Resources/Icons` before signing so v0.15.14 and v0.16.0 can validate the menu-bar icon
 9. Ad-hoc code signs the app (`codesign -s -`)
 10. Compresses to `MonitorAgent.zip` via `ditto`
-11. Extracts release notes from the tagged `CHANGELOG.md`
-12. Creates a GitHub Release with `MonitorAgent.zip` attached
+11. Runs the v0.15.14 installer against the signed ZIP in a temporary directory and verifies replacement, version and code signature
+12. Extracts release notes from the tagged `CHANGELOG.md`
+13. Creates a GitHub Release with `MonitorAgent.zip` attached
 
 ### Result
 
