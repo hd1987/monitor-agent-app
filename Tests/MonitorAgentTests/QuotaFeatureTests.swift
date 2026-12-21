@@ -671,7 +671,7 @@ final class QuotaFeatureTests: XCTestCase {
     }
 
     func testQuotaDetailsTipFitsLongValuesOnOneLine() throws {
-        func host(_ text: String) -> NSHostingView<some View> {
+        func host(_ text: String, editable: Bool = true) -> NSHostingView<some View> {
             let presentation = QuotaDetailsPresentation(
                 usageWindows: [],
                 resetCredits: nil,
@@ -682,14 +682,15 @@ final class QuotaFeatureTests: XCTestCase {
                 ),
                 refreshFailure: nil
             )
-            return NSHostingView(rootView: QuotaDetailsTip(presentation: presentation, editDate: {})
+            return NSHostingView(rootView: QuotaDetailsTip(presentation: presentation, editDate: editable ? {} : nil)
                 .environmentObject(ThemeManager.shared))
         }
-        let compact = host("Today")
+        let compact = host("Today", editable: false)
         compact.layoutSubtreeIfNeeded()
         XCTAssertEqual(QuotaCardLayout.editableRemainingWidth, 88)
-        for text in ["Today", "Expired 23d", "Expired 12345d", "Expiration unavailable"] {
-            let expanded = host(text)
+        for text in ["5d", "32d", "Today", "Expired 23d", "Expired 12345d", "Expiration unavailable"] {
+            let editable = text != ResetCreditsCopy.expirationUnavailable
+            let expanded = host(text, editable: editable)
             expanded.layoutSubtreeIfNeeded()
             XCTAssertEqual(expanded.fittingSize.width, QuotaCardLayout.detailsTipWidth, accuracy: 0.5)
             XCTAssertEqual(expanded.fittingSize.height, compact.fittingSize.height, accuracy: 0.5, text)
@@ -697,10 +698,90 @@ final class QuotaFeatureTests: XCTestCase {
                 .font: NSFont.systemFont(ofSize: 10, weight: .medium)
             ]).width
             XCTAssertLessThanOrEqual(
-                textWidth * QuotaCardLayout.remainingMinimumScale,
-                QuotaCardLayout.editableRemainingWidth,
+                textWidth,
+                editable ? QuotaCardLayout.editableRemainingWidth : QuotaCardLayout.detailsTipSecondaryColumnWidth,
                 text
             )
+        }
+    }
+
+    @MainActor
+    func testEditOverlayPreservesSubscriptionTypographyAndRowHeight() throws {
+        func render(_ editable: Bool) throws -> NSBitmapImageRep {
+            let presentation = QuotaDetailsPresentation(
+                usageWindows: [],
+                resetCredits: QuotaResetCreditsPresentation(
+                    count: 1,
+                    items: [QuotaResetCreditPresentation(
+                        countdownText: "5d", absoluteExpirationText: "Dec 26, 13:02", status: .healthy
+                    )],
+                    status: .healthy
+                ),
+                subscription: QuotaSubscriptionPresentation(
+                    distanceText: "32d", expirationText: "Jan 22, 2027", status: .healthy
+                ),
+                refreshFailure: nil
+            )
+            let host = NSHostingView(rootView: QuotaDetailsTip(
+                presentation: presentation, editDate: editable ? {} : nil
+            ).environmentObject(ThemeManager.shared))
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            return image
+        }
+
+        let plain = try render(false)
+        let editable = try render(true)
+        XCTAssertEqual(plain.pixelsHigh, editable.pixelsHigh)
+        XCTAssertEqual(plain.pixelsWide, editable.pixelsWide)
+        XCTAssertEqual(
+            try XCTUnwrap(plain.representation(using: .png, properties: [:])),
+            try XCTUnwrap(editable.representation(using: .png, properties: [:]))
+        )
+    }
+
+    @MainActor
+    func testSubscriptionHoverOnlyChangesPixelsBesideRemainingText() throws {
+        func render(_ text: String, hovered: Bool) throws -> NSBitmapImageRep {
+            let grid = Grid(alignment: .leading, horizontalSpacing: QuotaCardLayout.detailsTipColumnSpacing) {
+                QuotaDetailRow(
+                    status: .healthy, primaryText: "Subscription", secondaryText: text,
+                    tertiaryText: "Jan 22, 2027", editDate: {}, rowHovered: hovered
+                )
+            }
+            .frame(width: QuotaCardLayout.detailsTipContentWidth)
+            .padding(.vertical, 8)
+            .environmentObject(ThemeManager.shared)
+            .environment(\.layoutDirection, .leftToRight)
+            let host = NSHostingView(rootView: grid)
+            host.frame = NSRect(origin: .zero, size: host.fittingSize)
+            host.layoutSubtreeIfNeeded()
+            let image = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+            host.cacheDisplay(in: host.bounds, to: image)
+            return image
+        }
+
+        for text in ["5d", "32d", "Today", "Expired 12345d"] {
+            let idle = try render(text, hovered: false)
+            let hovered = try render(text, hovered: true)
+            guard idle.pixelsWide == hovered.pixelsWide, idle.pixelsHigh == hovered.pixelsHigh else {
+                return XCTFail("Hover resized the row for \(text)")
+            }
+            let scale = CGFloat(idle.pixelsWide) / QuotaCardLayout.detailsTipContentWidth
+            let width = (text as NSString).size(withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium)
+            ]).width
+            let start = QuotaCardLayout.remainingColumnOffset + width + QuotaCardLayout.editIconSpacing
+            let pencil = Int(floor(start * scale))..<Int(ceil((start + QuotaCardLayout.editIconSize) * scale))
+            let changedColumns = (0..<idle.pixelsWide).filter { x in
+                (0..<idle.pixelsHigh).contains { y in
+                    idle.colorAt(x: x, y: y) != hovered.colorAt(x: x, y: y)
+                }
+            }
+            XCTAssertFalse(changedColumns.isEmpty, "Missing hover pencil for \(text)")
+            XCTAssertTrue(changedColumns.allSatisfy(pencil.contains), "Unexpected changes for \(text): \(changedColumns)")
         }
     }
 
