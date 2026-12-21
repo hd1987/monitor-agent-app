@@ -6,6 +6,8 @@ Format: [Keep a Changelog](https://keepachangelog.com/)
 
 ## [Unreleased]
 
+## [0.16.3] - 2026-12-21
+
 ### Fixed
 - Match the Subscription row’s text and spacing to the other quota rows and make the edit pencil bolder.
 
